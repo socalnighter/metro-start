@@ -1,10 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Metro Start",
-  "version": "1.16.0",
+  "version": "1.20.0",
   "description": "A tile Start screen inspired by Windows 8 for your new tab: folders, bookmark import, widgets, wallpapers and games.",
   "chrome_url_overrides": {
     "newtab": "newtab.html"
+  },
+  "background": {
+    "service_worker": "background.js"
   },
   "permissions": [
     "storage",
@@ -20,7 +23,9 @@
     "128": "icons/icon128.png"
   },
   "optional_permissions": [
-    "bookmarks"
+    "bookmarks",
+    "alarms",
+    "notifications"
   ],
   "optional_host_permissions": [
     "https://*/*",

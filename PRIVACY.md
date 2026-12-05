@@ -4,7 +4,7 @@ Metro Start has no account, no server of its own, no analytics and no tracking.
 
 ## What stays on your computer
 
-Your tiles, folders, settings, uploaded pictures, chosen wallpaper and game progress are stored in your Chrome profile (`chrome.storage.local`). They never leave your computer unless you export a backup yourself.
+Your tiles, folders, settings, uploaded pictures, chosen wallpaper and game progress are stored in your Chrome profile (`chrome.storage.local`). They never leave your computer unless you export a backup yourself, or turn on **Sync across my computers**, which stores a compressed copy of your tiles, folders, notes and settings in Chrome's own sync storage for your Google account (pictures you upload and game progress stay on this computer).
 
 ## What is sent to other services
 
@@ -19,12 +19,17 @@ Metro Start talks directly to these services, and only for the features you use:
 | News feed tiles | The news sites you add | A request for each site's feed (and, when you add a site by its address, its home page to find the feed). Story pictures load from the news sites |
 | More weather places | Open-Meteo | The coordinates of the cities you add |
 | Markets widget | Yahoo Finance | The stock symbols you chose |
+| Sync across computers (off unless you turn it on) | Chrome sync, through your Google account | Your tiles, folders, notes and settings, compressed, stored by Chrome's own sync like your bookmarks. Pictures you upload and game progress stay on the computer |
 | Wallpaper gallery | Wikimedia Commons | Requests for the gallery list and the pictures you view or pick |
 | Site icons | Google's favicon service | The website addresses of your tiles |
 | Bookmark import (sharp icons) | The websites you import | A normal page request to each site, without your cookies |
 
 Like any web request, these services can see your IP address. No request includes your name, email, browsing history or bookmarks.
 
+## Alarms
+
+When you give a note an alarm, Metro Start's background script asks Chrome (`chrome.alarms`) to wake it at that time and shows a Chrome notification (`chrome.notifications`) with the note's first lines. This all happens on your computer; nothing is sent anywhere.
+
 ## Permissions
 
-The bookmarks permission and site access for imports and widgets are optional. Chrome asks for them only when you use those features, and site access for icon fetching is given back as soon as the import finishes. You can review or remove permissions at any time in `chrome://extensions`.
+The bookmarks, alarms and notifications permissions and site access for imports and widgets are optional. Chrome asks for them only when you use those features (alarms and notifications the first time you set an alarm), and site access for icon fetching is given back as soon as the import finishes. You can review or remove permissions at any time in `chrome://extensions`.

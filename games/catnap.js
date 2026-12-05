@@ -1,7 +1,8 @@
 'use strict';
 /* Cat Nap: put one sleeping cat on every cushion. Each row and column also gets exactly one cat, and cats need
    their own space: no two can touch, not even corner to corner.
-   Click a square to cross it out, click again for a cat, again to clear. Right-click puts a cat straight down.
+   Click a square to cross it out and click again to clear it. Double-click (or right-click) puts a cat down;
+   clicking a cat takes it away. Crossing out never costs a heart.
    Drag across squares to cross out several at once. A cat in the wrong place costs a heart. */
 Games.register('catnap', {
   title: 'Cat Nap',
@@ -64,7 +65,7 @@ Games.register('catnap', {
     // ---- board
     const board = h('div', { class: 'cn-board', role: 'grid', 'aria-label': 'Cat Nap board' });
     const wrap = h('div', { class: 'cn-wrap' }, board,
-      h('p', { class: 'game-hint' }, 'One cat per row, column and cushion, and cats can’t touch, even at the corners. Click to cross out, click again for a cat. Right-click puts a cat down.'));
+      h('p', { class: 'game-hint' }, 'One cat per row, column and cushion, and cats can’t touch, even at the corners. Click to cross out (click again to clear). Double-click or right-click for a cat.'));
     api.stage.append(wrap);
 
     function build() {
@@ -139,9 +140,19 @@ Games.register('catnap', {
       const lv = s[st.level] || {};
       api.setStats({ [st.level]: { ...lv, played: (lv.played || 0) + 1 } });
     }
-    function cycle(i) {
-      const next = { 0: 1, 1: 2, 2: 0 }[st.marks[i]];
-      setMark(i, next);
+    // A click toggles the cross (and takes a cat away); two quick clicks on the same square put a cat down,
+    // undoing the cross the first click made
+    let lastClick = { i: -1, at: 0, before: 0 };
+    function click(i) {
+      const now = performance.now();
+      if (lastClick.i === i && now - lastClick.at < 380 && st.marks[i] !== 2) {
+        st.marks[i] = lastClick.before;
+        lastClick = { i: -1, at: 0, before: 0 };
+        setMark(i, 2);
+        return;
+      }
+      lastClick = { i, at: now, before: st.marks[i] };
+      setMark(i, st.marks[i] === 0 ? 1 : 0);
     }
     function lose() {
       st.over = true;
@@ -195,7 +206,7 @@ Games.register('catnap', {
       after();
     }
 
-    // ---- input: click cycles, right-click is a cat, dragging crosses out (or clears crosses)
+    // ---- input: click crosses out or clears, double-click or right-click is a cat, dragging crosses out (or clears crosses)
     let drag = null;
     board.addEventListener('pointerdown', e => {
       const el = e.target.closest('.cn-cell');
@@ -226,7 +237,7 @@ Games.register('catnap', {
       const d = drag;
       drag = null;
       if (d.moved) after();
-      else cycle(d.start);
+      else click(d.start);
     });
     board.addEventListener('pointercancel', () => { drag = null; after(); });
     board.addEventListener('contextmenu', e => {

@@ -20,6 +20,9 @@
       </div>
       <div id="top-actions">
         <div id="user" hidden><span id="user-name"></span><span id="avatar" aria-hidden="true"></span></div>
+        <button id="btn-zoom" class="icon-btn" type="button" title="See all groups (Ctrl+scroll)" aria-label="Zoom out to see all groups" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="7" height="6"/><rect x="14" y="5" width="7" height="6"/><rect x="3" y="14" width="7" height="5"/><rect x="14" y="14" width="7" height="5"/></svg>
+        </button>
         <button id="btn-add" class="icon-btn" type="button" title="Add a tile or folder" aria-label="Add a tile or folder">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4v16M4 12h16"/></svg>
         </button>
@@ -37,6 +40,7 @@
     <a id="bg-credit" class="bg-credit" target="_blank" rel="noopener" hidden></a>
     <footer id="info-bar" data-pos="left">
       <div id="clock-widget" tabindex="0" aria-label="Clock">
+        <div id="clock-tag" hidden></div>
         <div id="time"></div>
         <div id="date"></div>
         <div class="cycle-dots" id="clock-dots" aria-hidden="true" hidden></div>
@@ -51,6 +55,10 @@
         </span>
         <span class="cycle-dots" id="weather-dots" aria-hidden="true" hidden></span>
       </button>
+      <section class="widget" id="upcoming-widget" aria-label="Coming up" hidden>
+        <div class="widget-head"><span>Coming up</span><span class="widget-sub" id="upcoming-sub"></span></div>
+        <ul class="widget-list upcoming-list" id="upcoming-list"></ul>
+      </section>
       <section class="widget" id="news-widget" aria-label="News" hidden>
         <div class="widget-head"><span>News</span><span class="widget-sub" id="news-sub"></span></div>
         <ul class="widget-list news-list" id="news-list"></ul>
@@ -77,6 +85,12 @@
         <p class="folder-tip" id="folder-out-tip">Drag a tile outside this band to move it back to Start.</p>
       </div>
     </div>
+  </div>
+
+  <!-- Appears while a tile is being dragged: drop it here to delete it -->
+  <div id="trash" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5"/></svg>
+    <span id="trash-label">Drop here to delete</span>
   </div>
 
   <!-- All headlines of a news feed tile -->
@@ -122,6 +136,20 @@
             <div class="seg" id="ed-size" role="group" aria-label="Tile size">
               <button type="button" data-value="small">Small</button><button type="button" data-value="medium">Medium</button><button type="button" data-value="wide">Wide</button><button type="button" data-value="large">Large</button>
             </div>
+          </div>
+          <div class="field" id="ed-when-field" hidden>
+            <label class="field-label" for="ed-when">Time</label>
+            <div class="row start wrap when-row">
+              <input id="ed-when" class="text when-input" type="datetime-local">
+              <label class="check"><input type="checkbox" id="ed-when-allday"> All day</label>
+              <button type="button" class="btn btn-sm" id="ed-when-clear">No time</button>
+            </div>
+            <label class="field-label" for="ed-repeat">Repeat</label>
+            <select id="ed-repeat" class="text"><option value="">Never</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option><option value="yearly">Every year</option></select>
+            <label class="field-label" for="ed-alarm">Alarm</label>
+            <select id="ed-alarm" class="text"><option value="">None</option><option value="0">At the time</option><option value="5">5 minutes before</option><option value="10">10 minutes before</option><option value="15">15 minutes before</option><option value="30">30 minutes before</option><option value="60">1 hour before</option><option value="1440">1 day before</option></select>
+            <p class="muted small-note" id="ed-alarm-note" hidden>Alarms ring with a Chrome notification, even when no new tab is open. All-day notes ring at 9 AM.</p>
+            <p class="muted small-note">Tip: type a time in the note, like “Dentist Friday 3pm”, and Metro Start offers it.</p>
           </div>
           <div class="field" id="ed-feed-style-field" hidden>
             <span class="field-label">Style</span>
@@ -189,6 +217,31 @@
     </div>
   </div>
 
+  <!-- Import calendar events (.ics) -->
+  <div id="cal-overlay" class="overlay" hidden>
+    <div class="band">
+      <div class="band-inner">
+        <h2>Import calendar events</h2>
+        <p class="muted" id="cal-sub"></p>
+        <div class="row start">
+          <button type="button" class="btn" id="cal-all">Select all</button>
+          <button type="button" class="btn" id="cal-none">Clear</button>
+        </div>
+        <ul id="cal-list" class="cal-list"></ul>
+        <div class="bm-options">
+          <label class="check"><input type="checkbox" class="toggle" id="cal-upcoming" checked> Only events from today on</label>
+          <label class="check"><input type="checkbox" class="toggle" id="cal-folder" checked> Put them in a folder</label>
+          <input id="cal-folder-name" class="text sub-option" type="text" maxlength="60" aria-label="Folder name">
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" id="cal-cancel">Cancel</button>
+          <button type="button" class="btn primary" id="cal-add">Add events</button>
+        </div>
+        <input type="file" id="cal-file" accept=".ics,text/calendar" hidden>
+      </div>
+    </div>
+  </div>
+
   <!-- Settings charm -->
   <div id="settings-scrim" hidden></div>
   <aside id="settings" aria-label="Personalize">
@@ -204,6 +257,8 @@
       <label class="field-label" for="set-name">Name shown in the corner</label>
       <input id="set-name" class="text" type="text" maxlength="40" placeholder="Your name">
       <div class="row"><span>Show the “Start” title</span><input type="checkbox" class="toggle" id="set-title"></div>
+      <label class="field-label" for="set-lang">Language</label>
+      <select id="set-lang" class="text"><option value="auto">Automatic</option><option value="en">English</option><option value="fa">فارسی</option></select>
     </section>
 
     <section class="set-section">
@@ -263,7 +318,19 @@
     </section>
 
     <section class="set-section">
+      <h3>Notes and events</h3>
+      <div class="row"><span>Alarm sound</span><input type="checkbox" class="toggle" id="set-alarm-sound"></div>
+      <span class="field-label">When an event is over</span>
+      <div class="seg seg-sm" id="set-past" role="group" aria-label="When an event is over"><button type="button" data-value="keep">Keep it</button><button type="button" data-value="move">Move to Past events</button><button type="button" data-value="delete">Delete it</button></div>
+      <p class="muted small-note">Only one-time events that are done, or imported events from more than a day ago. Notes without a time, repeating notes and overdue to-dos stay where they are.</p>
+    </section>
+
+    <section class="set-section">
       <h3>Widgets</h3>
+      <div class="row"><span>Coming up (notes with a time)</span><input type="checkbox" class="toggle" id="set-upcoming"></div>
+      <div class="row start"><span>Show</span>
+        <div class="seg seg-sm" id="set-upcoming-count" role="group" aria-label="How many to show"><button type="button" data-value="3">3</button><button type="button" data-value="5">5</button></div>
+      </div>
       <div class="row"><span>News</span><input type="checkbox" class="toggle" id="set-news"></div>
       <label class="field-label" for="set-news-topic">Headlines from</label>
       <select id="set-news-topic" class="text"></select>
@@ -275,14 +342,32 @@
     </section>
 
     <section class="set-section">
-      <h3>Backup</h3>
+      <h3>Sync and backup</h3>
+      <div class="row"><span>Sync across my computers</span><input type="checkbox" class="toggle" id="set-sync"></div>
+      <p class="muted" id="sync-status" role="status"></p>
+      <div class="sync-choice" id="sync-choice" hidden>
+        <p id="sync-choice-text"></p>
+        <div class="row start wrap"><button class="btn primary" id="sync-theirs" type="button">Use the synced one</button><button class="btn" id="sync-mine" type="button">Use this computer’s</button><button class="btn" id="sync-cancel" type="button">Cancel</button></div>
+      </div>
       <div class="row start"><button class="btn" id="set-bookmarks" type="button">Import Chrome bookmarks…</button></div>
       <div class="row start wrap"><button class="btn" id="set-export" type="button">Export</button><button class="btn" id="set-import" type="button">Import…</button><button class="btn danger" id="set-reset" type="button">Reset</button></div>
       <input type="file" id="set-import-file" accept="application/json,.json" hidden>
-      <p class="muted">Your tiles and settings are saved in this Chrome profile. Export a backup to move them to another computer.</p>
+      <p class="muted">Your tiles and settings are saved in this Chrome profile. Export a backup to keep a copy or move it by hand.</p>
     </section>
-    <p class="muted version" id="set-version"></p>
+    <p class="muted version"><span id="set-version"></span> · <button type="button" class="link-btn" id="set-whatsnew">What’s new</button></p>
   </aside>
+
+  <!-- What's new (once after an update) and a welcome (on a new install) -->
+  <div id="wn-overlay" class="overlay" hidden>
+    <div class="band wn-band" role="dialog" aria-modal="true" aria-labelledby="wn-title">
+      <div class="band-inner">
+        <h2 id="wn-title"></h2>
+        <p class="muted" id="wn-sub"></p>
+        <ul id="wn-list" class="wn-list"></ul>
+        <div class="actions"><button type="button" class="btn primary" id="wn-ok">Got it</button></div>
+      </div>
+    </div>
+  </div>
 
   <!-- Wallpaper gallery -->
   <div id="wp-overlay" class="overlay" hidden>
@@ -319,9 +404,12 @@
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script src="store.js"></script>
+  <script src="i18n.js"></script>
   <script src="weather.js"></script>
   <script src="widgets.js"></script>
   <script src="feeds.js"></script>
+  <script src="notes.js"></script>
+  <script src="sync.js"></script>
   <script src="wallpapers.js"></script>
   <script src="games/core.js"></script>
   <script src="games/g2048.js"></script>

@@ -22,7 +22,7 @@ TREE={"id":"0","children":[{"id":"1","title":"Bookmarks bar","children":[
   {"id":"12","title":"Bookmarklet","url":"javascript:alert(1)"},
   {"id":"13","title":"Work","children":[{"id":"14","title":"Jira","url":"https://jira.example.com/"},
      {"id":"16","title":"Dev tools","children":[{"id":"17","title":"MDN","url":"https://developer.mozilla.org/"}]}]}]}]}
-INIT="""window.__perm=[]; window.chrome={runtime:{id:'t',getURL:p=>'chrome-extension://t'+p,getManifest:()=>({version:'test'})},
+INIT="""if(!localStorage.getItem('metro:seenVersion'))localStorage.setItem('metro:seenVersion','"99.0.0"'); window.__perm=[]; window.chrome={runtime:{id:'t',getURL:p=>'chrome-extension://t'+p,getManifest:()=>({version:'test'})},
  permissions:{request:async p=>{__perm.push(p);return true},remove:async()=>true,contains:async()=>true},
  bookmarks:{getTree:async()=>["""+json.dumps(TREE)+"""]}};"""
 WX=json.dumps({"current":{"temperature_2m":66.2,"weather_code":1,"is_day":1},"daily":{"temperature_2m_max":[71],"temperature_2m_min":[56]}})
@@ -76,7 +76,7 @@ TREE2={"id":"0","children":[{"id":"1","title":"Bookmarks bar","children":[
   {"id":"14","title":"Inbox (3) - alireza.farmad@example.com - Gmail","url":"https://mail.example/"},
   {"id":"15","title":"Moon","url":"https://moon.example/"},
   {"id":"16","title":"Banana","url":"https://banana.example/"}]}]}
-INIT2="""window.chrome={runtime:{id:'t',getURL:p=>'chrome-extension://t'+p,getManifest:()=>({version:'test'})},
+INIT2="""if(!localStorage.getItem('metro:seenVersion'))localStorage.setItem('metro:seenVersion','"99.0.0"'); window.chrome={runtime:{id:'t',getURL:p=>'chrome-extension://t'+p,getManifest:()=>({version:'test'})},
  permissions:{request:async()=>true,remove:async()=>true,contains:async()=>true},
  bookmarks:{getTree:async()=>["""+json.dumps(TREE2)+"""]}};"""
 results=[]
@@ -247,10 +247,20 @@ async def main():
         await pg.mouse.move(a['x']+5,a['y']+5); await pg.mouse.down(); await pg.mouse.move(z['x']+5,z['y']+5, steps=10); await pg.mouse.up(); await pg.wait_for_timeout(150)
         row0=await pg.evaluate(f"gameData.saves.catnap.marks.slice({rr*n},{rr*n+n})")
         check("drag crosses out a row", all(m==1 for m in row0), row0)
-        # clicking a crossed square turns it into a cat: correct square of row 0
+        # clicking a crossed square clears it, without costing a heart (even where no cat can go)
+        await pg.wait_for_timeout(450)
+        await pg.click(f".cn-cell[data-i='{wrong}']"); await pg.wait_for_timeout(450)
+        check("click clears a cross (no heart lost)", await pg.evaluate(f"gameData.saves.catnap.marks[{wrong}]")==0 and await pg.evaluate("gameData.saves.catnap.hearts")==2)
+        await pg.click(f".cn-cell[data-i='{wrong}']"); await pg.wait_for_timeout(450)
+        check("click crosses it out again", await pg.evaluate(f"gameData.saves.catnap.marks[{wrong}]")==1)
+        # double-click puts a cat down (on a crossed square too): correct square of row rr
         c0=rr*n+st['cats'][rr]
-        await pg.click(f".cn-cell[data-i='{c0}']"); await pg.wait_for_timeout(100)
-        check("click on crossed square places cat", await pg.evaluate(f"gameData.saves.catnap.marks[{c0}]")==2)
+        await pg.dblclick(f".cn-cell[data-i='{c0}']"); await pg.wait_for_timeout(100)
+        check("double-click on a crossed square places a cat", await pg.evaluate(f"gameData.saves.catnap.marks[{c0}]")==2)
+        await pg.wait_for_timeout(450)
+        await pg.click(f".cn-cell[data-i='{c0}']"); await pg.wait_for_timeout(450)
+        check("clicking a cat takes it away", await pg.evaluate(f"gameData.saves.catnap.marks[{c0}]")==0)
+        await pg.click(f".cn-cell[data-i='{c0}']", button="right"); await pg.wait_for_timeout(100)
         check("auto-cross marks blocked squares faintly", await pg.evaluate("document.querySelectorAll('.cn-cell.faint').length") > 0)
         for r in [x for x in range(n) if x != rr][:-1]:
             await pg.click(f".cn-cell[data-i='{r*n+st['cats'][r]}']", button="right"); await pg.wait_for_timeout(40)
@@ -476,6 +486,229 @@ async def main():
         check("combine: inside a folder makes a subfolder", seen and sub==["Inner One + Inner Two:in1/in2"], sub)
         check("no page errors (combine)", not errs, str(errs))
 
+        # ---- 1.17: group names and the zoomed-out view
+        pg,errs=await fresh(b)
+        await pg.evaluate("""(()=>{tiles.length=0;const c=['#2b5797','#00a300','#da532c'];for(let g=0;g<3;g++)for(let k=0;k<3;k++)tiles.push({id:`g${g}t${k}`,type:'link',title:`G${g} T${k}`,url:`https://g${g}t${k}.example/`,color:c[g],size:'medium',icon:{mode:'favicon'},pos:{g,c:(k%2)*2,r:Math.floor(k/2)*2}});commit()})()""")
+        await pg.wait_for_timeout(500)
+        check("group names: a heading spot for each group", await pg.evaluate("document.querySelectorAll('#grid .group-title').length")==3)
+        await pg.hover("#grid [data-id=g0t0]"); await pg.click("#grid .group-title[data-group='0']")
+        await pg.keyboard.type("Everyday"); await pg.keyboard.press("Enter"); await pg.wait_for_timeout(200)
+        check("group names: type a name and press Enter", await pg.evaluate("settings.groupNames['0']")=="Everyday" and await pg.inner_text("#grid .group-title[data-group='0']")=="Everyday")
+        check("group names: typing the name didn't start a tile search", await pg.evaluate("searchQuery")=="")
+        await pg.click("#grid .group-title[data-group='0']"); await pg.keyboard.press("Control+a"); await pg.keyboard.type("Nope"); await pg.keyboard.press("Escape"); await pg.wait_for_timeout(150)
+        check("group names: Esc keeps the old name", await pg.evaluate("settings.groupNames['0']")=="Everyday")
+        await pg.click("#grid .group-title[data-group='2']"); await pg.keyboard.type("Work"); await pg.keyboard.press("Enter"); await pg.wait_for_timeout(150)
+        await pg.click("#grid .group-title[data-group='1']"); await pg.keyboard.type("Temp"); await pg.keyboard.press("Enter"); await pg.wait_for_timeout(150)
+        await pg.click("#grid .group-title[data-group='1']"); await pg.keyboard.press("Control+a"); await pg.keyboard.press("Backspace"); await pg.keyboard.press("Enter"); await pg.wait_for_timeout(150)
+        check("group names: clearing a name removes it", await pg.evaluate("settings.groupNames")=={"0":"Everyday","2":"Work"}, await pg.evaluate("settings.groupNames"))
+        check("group names: kept in backups", await pg.evaluate("mergeSettings(JSON.parse(JSON.stringify(settings))).groupNames")=={"0":"Everyday","2":"Work"})
+        # zoomed-out view
+        await pg.click("#btn-zoom"); await pg.wait_for_timeout(400)
+        z=await pg.evaluate("[document.body.classList.contains('zoomed'), parseFloat(grid.style.zoom), document.querySelectorAll('#grid .group-block').length]")
+        check("zoom: the button zooms out to see all groups", z[0] and 0<z[1]<1 and z[2]==3, z)
+        check("zoom: tiles can't be clicked while zoomed out", await pg.evaluate("getComputedStyle(document.querySelector('#grid .tile')).pointerEvents")=="none")
+        # drag Work (group 2) onto Everyday (group 0): Work becomes the first group, names follow
+        a=await pg.locator("#grid .group-block[data-group='2']").bounding_box(); t=await pg.locator("#grid .group-block[data-group='0']").bounding_box()
+        await pg.mouse.move(a['x']+a['width']/2,a['y']+a['height']/2); await pg.mouse.down()
+        await pg.mouse.move(t['x']+t['width']/2,t['y']+t['height']/2,steps=10); await pg.mouse.up(); await pg.wait_for_timeout(300)
+        order=await pg.evaluate("[0,1,2].map(g=>tiles.filter(t=>t.pos&&t.pos.g===g).map(t=>t.id[1]).join(''))")
+        check("zoom: dragging a group moves it", order==["222","000","111"], order)
+        check("zoom: group names move with their groups", await pg.evaluate("settings.groupNames")=={"0":"Work","1":"Everyday"}, await pg.evaluate("settings.groupNames"))
+        check("zoom: tiles keep their places inside the group", await pg.evaluate("JSON.stringify(tiles.find(t=>t.id==='g2t2').pos)")=='{"g":0,"c":0,"r":2}')
+        # click a group: back to full size
+        await pg.click("#grid .group-block[data-group='1']"); await pg.wait_for_timeout(500)
+        check("zoom: clicking a group zooms back in", await pg.evaluate("!document.body.classList.contains('zoomed') && !grid.style.zoom"))
+        # Ctrl+scroll out and in
+        await pg.mouse.move(400,300); await pg.keyboard.down("Control"); await pg.mouse.wheel(0,120); await pg.wait_for_timeout(300)
+        zo=await pg.evaluate("document.body.classList.contains('zoomed')")
+        await pg.mouse.wheel(0,-120); await pg.keyboard.up("Control"); await pg.wait_for_timeout(300)
+        check("zoom: Ctrl+scroll zooms out and back in", zo and not await pg.evaluate("document.body.classList.contains('zoomed')"))
+        await pg.click("#btn-zoom"); await pg.wait_for_timeout(300); await pg.keyboard.press("Escape"); await pg.wait_for_timeout(200)
+        check("zoom: Esc zooms back in", not await pg.evaluate("document.body.classList.contains('zoomed')"))
+        await pg.click("#btn-zoom"); await pg.wait_for_timeout(300)
+        await pg.evaluate("(()=>{searchInput.value='G1';searchInput.dispatchEvent(new Event('input'))})()"); await pg.wait_for_timeout(200)
+        check("zoom: searching brings Start back to full size", not await pg.evaluate("document.body.classList.contains('zoomed')") and await pg.evaluate("document.querySelectorAll('#grid .tile').length")==3)
+        await pg.evaluate("clearSearch()")
+        check("no page errors (groups and zoom)", not errs, str(errs))
+
+        # ---- 1.17: notes
+        pg,errs=await fresh(b)
+        await pg.click("#btn-add"); await pg.click("#ctx .ctx-item >> text=Add a note"); await pg.wait_for_timeout(300)
+        check("note: + menu adds a note and starts editing", await pg.evaluate("document.activeElement.classList.contains('note-input')"))
+        await pg.keyboard.type("Buy milk"); await pg.keyboard.press("Enter"); await pg.keyboard.type("Call Sam")
+        check("note: typing doesn't start a tile search", await pg.evaluate("searchQuery")=="")
+        await pg.wait_for_timeout(800)
+        check("note: saved as you type", await pg.evaluate("JSON.parse(localStorage.getItem('metro:tiles')).find(t=>t.type==='note').text")=="Buy milk\nCall Sam")
+        # Start redrawn while typing (another tab, a news tile updating): the note stays open with its text and cursor
+        await pg.evaluate("renderGrid()"); await pg.wait_for_timeout(100)
+        await pg.keyboard.type(" soon")
+        await pg.wait_for_timeout(100)
+        check("note: survives a redraw mid-typing", await pg.evaluate("document.activeElement.classList.contains('note-input') && document.activeElement.value")=="Buy milk\nCall Sam soon")
+        for _ in range(5): await pg.keyboard.press("Backspace")
+        await pg.keyboard.press("Escape"); await pg.wait_for_timeout(200)
+        nid=await pg.evaluate("tiles.find(t=>t.type==='note').id")
+        check("note: shows the text on the tile", await pg.inner_text(f"#grid [data-id='{nid}'] .note-text")=="Buy milk\nCall Sam")
+        check("note: yellow note gets dark text", await pg.evaluate(f"getComputedStyle(document.querySelector(\"#grid [data-id='{nid}']\")).color")=="rgb(29, 29, 29)")
+        await pg.click(f"#grid [data-id='{nid}']"); await pg.wait_for_timeout(150)
+        await pg.keyboard.press("End"); await pg.keyboard.type("!"); await pg.mouse.click(1300,300); await pg.wait_for_timeout(300)
+        ntext=await pg.evaluate(f"tiles.find(t=>t.id==='{nid}').text")
+        check("note: click to edit again, click away to save", ntext=="Buy milk\nCall Sam!", repr(ntext))
+        typed=await pg.evaluate("(()=>{searchInput.value='milk';searchInput.dispatchEvent(new Event('input'));return [...document.querySelectorAll('#grid .tile')].map(e=>e.classList.contains('note'))})()")
+        check("note: search finds notes by their text", typed==[True], typed)
+        await pg.evaluate("clearSearch()")
+        check("note: kept in backups", await pg.evaluate("sanitizeTiles(JSON.parse(JSON.stringify(tiles))).find(t=>t.type==='note').text")=="Buy milk\nCall Sam!")
+        check("sync: explains it needs the installed extension here", "installed in Chrome" in await pg.evaluate("(openSettings(), document.querySelector('#sync-status').textContent)"))
+        await pg.evaluate("closeSettings()")
+        check("no page errors (notes)", not errs, str(errs))
+
+        # ---- 1.18: links and times in notes
+        pg,errs=await fresh(b)
+        await pg.evaluate("""(()=>{window.__opened=[];window.openUrl=(u,n)=>__opened.push([u,!!n]);tiles.length=0;
+          tiles.push({id:'nl',type:'note',title:'Note',color:'#ffc40d',size:'large',text:'Read https://example.com/a, then www.test.org.\\nMail sam@example.com',pos:{g:0,c:0,r:0}});commit()})()""")
+        await pg.wait_for_timeout(300)
+        links=await pg.evaluate("[...document.querySelectorAll('#grid [data-id=nl] a.note-link')].map(a=>[a.textContent,a.getAttribute('href')])")
+        check("note links: web and email addresses become links", links==[["example.com/a","https://example.com/a"],["www.test.org","https://www.test.org"],["sam@example.com","mailto:sam@example.com"]], links)
+        await pg.click("#grid [data-id=nl] a.note-link >> nth=0"); await pg.wait_for_timeout(200)
+        check("note links: clicking a link opens it (and doesn't start editing)", await pg.evaluate("__opened")==[["https://example.com/a",False]] and not await pg.evaluate("!!document.querySelector('.note-input')"))
+        await pg.click("#grid [data-id=nl] a.note-link >> nth=1", modifiers=["Control"]); await pg.wait_for_timeout(100)
+        check("note links: Ctrl+click opens in a new tab", await pg.evaluate("__opened[1]")==["https://www.test.org",True])
+        # finding a time while typing
+        found=await pg.evaluate("""(()=>{const now=new Date(2026,11,4,16,30);const f=s=>{const r=Notes.find(s,now);return r?[new Date(r.at).toString().slice(0,21),r.allDay]:null};
+          return [f('Dentist Friday 3pm'),f('call mom tomorrow at 10:30'),f('Pay rent Dec 15'),f('meeting at 3'),f('money talks')]})()""")
+        check("note times: found in the text", found==[["Fri Dec 11 2026 15:00",False],["Sat Dec 05 2026 10:30",False],["Tue Dec 15 2026 00:00",True],["Sat Dec 05 2026 15:00",False],None], found)
+        await pg.click("#btn-add"); await pg.click("#ctx .ctx-item >> text=Add a note"); await pg.wait_for_timeout(300)
+        await pg.keyboard.type("Lunch with Ana tomorrow at noon"); await pg.wait_for_timeout(500)
+        check("note times: offered while typing", "Tomorrow" in await pg.inner_text(".tile.note.editing .note-suggest-btn"))
+        await pg.click(".tile.note.editing .note-suggest-btn"); await pg.wait_for_timeout(200)
+        w=await pg.evaluate("(()=>{const t=tiles.find(t=>t.type==='note'&&t.text.startsWith('Lunch'));const d=new Date(t.when.at);return [d.getHours(),d.getMinutes(),t.when.allDay,document.activeElement.classList.contains('note-input')]})()")
+        check("note times: one click adds it, and typing carries on", w==[12,0,False,True], w)
+        await pg.keyboard.press("Escape"); await pg.wait_for_timeout(250)
+        lid=await pg.evaluate("tiles.find(t=>t.type==='note'&&t.text.startsWith('Lunch')).id")
+        strip=await pg.inner_text(f"#grid [data-id='{lid}'] .note-when")
+        check("note times: shown on the tile", "Tomorrow" in strip and "12:00" in strip and "in " in strip, strip)
+        # the editor's time box
+        await pg.click(f"#grid [data-id='{lid}']", button="right"); await pg.click("#ctx .ctx-item >> text=Change the time…"); await pg.wait_for_timeout(200)
+        check("editor: time box shows the note's time", (await pg.input_value("#ed-when")).endswith("T12:00") and await pg.evaluate("document.activeElement.id")=="ed-when")
+        await pg.fill("#ed-when","2027-01-20T09:30"); await pg.click("#ed-save"); await pg.wait_for_timeout(200)
+        check("editor: a new time is saved", await pg.evaluate(f"(()=>{{const d=new Date(tiles.find(t=>t.id==='{lid}').when.at);return [d.getFullYear(),d.getMonth(),d.getDate(),d.getHours(),d.getMinutes()]}})()")==[2027,0,20,9,30])
+        await pg.evaluate(f"openEditor({{tile:tiles.find(t=>t.id==='{lid}'),focus:'when'}})"); await pg.check("#ed-when-allday"); await pg.click("#ed-save"); await pg.wait_for_timeout(200)
+        ad=await pg.evaluate(f"(()=>{{const w=tiles.find(t=>t.id==='{lid}').when;const d=new Date(w.at);return [w.allDay,d.getHours(),d.getMinutes(),d.getDate()]}})()")
+        check("editor: all day keeps the date, without a time", ad==[True,0,0,20], ad)
+        # add to calendar
+        await pg.evaluate(f"(()=>{{const t=tiles.find(t=>t.id==='{lid}');t.when={{at:new Date(2027,0,20,9,30).getTime(),allDay:false}};commit()}})()")
+        await pg.click(f"#grid [data-id='{lid}']", button="right"); await pg.hover("#ctx .ctx-item >> text=Add to calendar"); await pg.wait_for_timeout(350)
+        await pg.click("#ctx .ctx-panel[data-level='1'] .ctx-item >> text=Google Calendar"); await pg.wait_for_timeout(100)
+        g=await pg.evaluate("__opened[__opened.length-1]")
+        check("calendar: Google Calendar link with the title and time", g[0].startswith("https://calendar.google.com/calendar/render?") and "text=Lunch+with+Ana" in g[0] and "dates=" in g[0] and g[1], g)
+        ics=await pg.evaluate(f"Notes.ics(tiles.find(t=>t.id==='{lid}'))")
+        check("calendar: .ics file for other calendars", "BEGIN:VEVENT" in ics and "SUMMARY:Lunch with Ana tomorrow at noon" in ics and "DTSTART:2027" in ics and "BEGIN:VALARM" in ics, ics[:200])
+        # reminders: when the time comes, once, with Snooze and Done
+        await pg.evaluate(f"(()=>{{const t=tiles.find(t=>t.id==='{lid}');t.when={{at:Date.now()-60e3,allDay:false}};delete t.reminded;commit();checkNoteTimes()}})()"); await pg.wait_for_timeout(150)
+        tst=await pg.inner_text("#toast")
+        check("reminder: shown when the time comes", "⏰ Lunch with Ana" in tst and "Snooze 10 min" in tst and "Done" in tst, tst)
+        check("reminder: the tile rings", await pg.evaluate(f"document.querySelector(\"#grid [data-id='{lid}']\").classList.contains('when-now')"))
+        await pg.click("#toast button >> text=Snooze 10 min"); await pg.wait_for_timeout(150)
+        ra=await pg.evaluate(f"(tiles.find(t=>t.id==='{lid}').remindAt-Date.now())/60e3")
+        check("reminder: Snooze 10 min", 9 < ra <= 10.1, ra)
+        await pg.evaluate("document.querySelector('#toast').classList.remove('show');checkNoteTimes()"); await pg.wait_for_timeout(100)
+        check("reminder: not repeated before the snooze ends", not await pg.evaluate("document.querySelector('#toast').classList.contains('show')"))
+        await pg.click(f"#grid [data-id='{lid}']", button="right"); await pg.click("#ctx .ctx-item >> text=Mark as done"); await pg.wait_for_timeout(150)
+        check("note times: mark as done", await pg.evaluate(f"document.querySelector(\"#grid [data-id='{lid}']\").classList.contains('when-done')"))
+        check("note times: kept in backups and sync", await pg.evaluate(f"JSON.stringify(sanitizeTiles(JSON.parse(JSON.stringify(tiles))).find(t=>t.id==='{lid}').done)")=="true")
+        await pg.click(f"#grid [data-id='{lid}']", button="right"); await pg.click("#ctx .ctx-item >> text=Remove the time"); await pg.wait_for_timeout(150)
+        check("note times: remove the time", await pg.evaluate(f"!tiles.find(t=>t.id==='{lid}').when && !document.querySelector(\"#grid [data-id='{lid}'] .note-when\")"))
+        check("no page errors (note links and times)", not errs, str(errs))
+
+        # ---- 1.19: importing calendar events (.ics), repeats, and the "Coming up" widget
+        import datetime as _dt
+        def ics_file():
+            today=_dt.date.today()
+            d=lambda n: (today+_dt.timedelta(days=n))
+            past=(today-_dt.timedelta(days=40)).strftime('%Y%m%d')
+            return "\r\n".join(["BEGIN:VCALENDAR","VERSION:2.0","X-WR-CALNAME:Family",
+              "BEGIN:VEVENT","UID:dentist-1",f"DTSTART;TZID=America/New_York:{d(3).strftime('%Y%m%d')}T150000","SUMMARY:Dentist\\, checkup","LOCATION:12 Main St","DESCRIPTION:Bring the card.\\nhttps://smiles.example.com/x","END:VEVENT",
+              "BEGIN:VEVENT","UID:bday-1",f"DTSTART;VALUE=DATE:{d(9).strftime('%Y%m%d')}","SUMMARY:Mom's birthday","RRULE:FREQ=YEARLY","END:VEVENT",
+              "BEGIN:VEVENT","UID:standup-1",f"DTSTART;TZID=America/Los_Angeles:{(today-_dt.timedelta(days=14)).strftime('%Y%m%d')}T090000","SUMMARY:Team standup","RRULE:FREQ=WEEKLY","END:VEVENT",
+              "BEGIN:VEVENT","UID:old-1",f"DTSTART:{past}T100000Z","SUMMARY:Old meeting","END:VEVENT",
+              "BEGIN:VEVENT","UID:cancel-1",f"DTSTART:{d(5).strftime('%Y%m%d')}T100000Z","SUMMARY:Cancelled","STATUS:CANCELLED","END:VEVENT",
+              "BEGIN:VTODO","UID:todo-1",f"DUE;VALUE=DATE:{d(12).strftime('%Y%m%d')}","SUMMARY:Renew registration","END:VTODO",
+              "END:VCALENDAR"]).encode()
+        pgc=await b.new_page(viewport={"width":1440,"height":860}, timezone_id="America/Los_Angeles"); errsc=[]
+        pgc.on("pageerror", lambda e: errsc.append(str(e)))
+        await pgc.add_init_script(INIT); await pgc.route("**/*", route)
+        await pgc.goto(URL); await pgc.wait_for_timeout(1200)
+        check("Coming up: hidden while no note has a time", await pgc.evaluate("document.querySelector('#upcoming-widget').hidden"))
+        await pgc.click("#btn-add"); await pgc.click("#ctx .ctx-item >> text=Import calendar events")
+        await pgc.set_input_files("#cal-file", files=[{"name":"family.ics","mimeType":"text/calendar","buffer":ics_file()}]); await pgc.wait_for_timeout(400)
+        rows=await pgc.evaluate("[...document.querySelectorAll('#cal-list .cal-item-title')].map(e=>e.textContent)")
+        order=await pgc.evaluate("(()=>{const ts=cal.items.filter(it=>it.picked).map(it=>it.next);return ts.every((t,i)=>!i||ts[i-1]<=t)})()")
+        check("calendar import: upcoming events listed by time (past and cancelled left out)", sorted(rows)==sorted(["Team standup ↻","Dentist, checkup","Mom's birthday ↻","Renew registration"]) and order, rows)
+        await pgc.click("#cal-upcoming"); await pgc.wait_for_timeout(100)
+        check("calendar import: past events too, when asked", await pgc.evaluate("document.querySelectorAll('#cal-list .cal-item').length")==5)
+        await pgc.click("#cal-upcoming"); await pgc.wait_for_timeout(100)
+        check("calendar import: folder named after the calendar", await pgc.input_value("#cal-folder-name")=="Family")
+        await pgc.click("#cal-add"); await pgc.wait_for_timeout(400)
+        fam=await pgc.evaluate("(()=>{const f=tiles.find(t=>t.title==='Family'&&t.type==='folder');return f&&f.children.map(c=>[c.text.split('\\n')[0],!!c.when,!!c.repeat,c.icsUid])})()")
+        check("calendar import: notes with times in the folder", fam is not None and len(fam)==4 and all(x[1] for x in fam), fam)
+        dent=await pgc.evaluate("(()=>{const n=everyTile().map(x=>x.tile).find(t=>t.icsUid==='dentist-1');const d=new Date(n.when.at);return [d.getHours(),d.getMinutes(),n.text]})()")
+        check("calendar import: time zones (3 PM New York = 12 PM here), place and links kept", dent[0]==12 and dent[1]==0 and "📍 12 Main St" in dent[2] and "https://smiles.example.com/x" in dent[2], dent)
+        sd=await pgc.evaluate("(()=>{const n=everyTile().map(x=>x.tile).find(t=>t.icsUid==='standup-1');return [n.when.at>=Date.now()-3600e3, new Date(n.when.at).getHours(), n.repeat.freq]})()")
+        check("calendar import: a weekly repeat starts at its next time", sd==[True,9,"weekly"], sd)
+        # importing the same file again updates instead of duplicating
+        await pgc.click("#btn-add"); await pgc.click("#ctx .ctx-item >> text=Import calendar events")
+        await pgc.set_input_files("#cal-file", files=[{"name":"family.ics","mimeType":"text/calendar","buffer":ics_file()}]); await pgc.wait_for_timeout(300)
+        check("calendar import: marks events you already have", await pgc.evaluate("document.querySelectorAll('#cal-list .cal-item-tag').length")==4)
+        await pgc.click("#cal-add"); await pgc.wait_for_timeout(300)
+        check("calendar import: same file again updates the notes", "updated 4" in await pgc.inner_text("#toast") and await pgc.evaluate("everyTile().filter(x=>x.tile.icsUid).length")==4)
+        await pgc.click("#btn-add"); await pgc.click("#ctx .ctx-item >> text=Import calendar events")
+        await pgc.set_input_files("#cal-file", files=[{"name":"nothing.ics","mimeType":"text/calendar","buffer":b"BEGIN:VCALENDAR\r\nEND:VCALENDAR"}]); await pgc.wait_for_timeout(300)
+        check("calendar import: a file without events says so", "no calendar events" in await pgc.inner_text("#toast"))
+        # Coming up
+        await pgc.wait_for_timeout(200)
+        up=await pgc.evaluate("[...document.querySelectorAll('#upcoming-list .up-title')].map(e=>e.textContent)")
+        upo=await pgc.evaluate("(()=>{const ts=upcomingNotes().slice(0,3).map(t=>t.when.at);return ts.every((t,i)=>!i||ts[i-1]<=t)})()")
+        check("Coming up: the next 3, in order", not await pgc.evaluate("document.querySelector('#upcoming-widget').hidden") and len(up)==3 and "Dentist, checkup" in up and upo, up)
+        await pgc.evaluate("openSettings()"); await pgc.click("#set-upcoming-count button[data-value='5']"); await pgc.evaluate("closeSettings()"); await pgc.wait_for_timeout(200)
+        check("Coming up: show 5", await pgc.evaluate("document.querySelectorAll('#upcoming-list .up-item').length")==4 and "more" not in await pgc.inner_text("#upcoming-sub"))
+        await pgc.click("#upcoming-list .up-item >> nth=1"); await pgc.wait_for_timeout(700)
+        check("Coming up: selecting one opens its folder and points to the note", await pgc.evaluate("!!openFolderId && !!document.querySelector('#folder-grid .tile.blink')"))
+        await pgc.keyboard.press("Escape"); await pgc.wait_for_timeout(300)
+        # repeats move on
+        rolled=await pgc.evaluate("""(()=>{const n=everyTile().map(x=>x.tile).find(t=>t.icsUid==='standup-1');const before=n.when.at;n.when.at=before-7*864e5;n.repeat.from=n.when.at-7*864e5;rollNotes();return (n.when.at-Date.now())/864e5})()""")
+        check("repeats: a passed repeating note moves on to its next time", -0.05 < rolled <= 7.01, rolled)
+        nx=await pgc.evaluate("""(()=>{const n=everyTile().map(x=>x.tile).find(t=>t.icsUid==='standup-1');const a=n.when.at;n.done=true;Notes.roll(n);return [Math.round((n.when.at-a)/864e5), !!n.done]})()""")
+        check("repeats: marking it done moves it to the next time", nx==[7,False], nx)
+        await pgc.evaluate("(()=>{const f=tiles.find(t=>t.title==='Family');openEditor({tile:f.children[0],focus:'when'})})()")
+        await pgc.select_option("#ed-repeat","monthly"); await pgc.click("#ed-save"); await pgc.wait_for_timeout(200)
+        check("editor: Repeat every month", await pgc.evaluate("tiles.find(t=>t.title==='Family').children[0].repeat.freq")=="monthly")
+        check("no page errors (calendar import, Coming up)", not errsc, str(errsc))
+
+        # ---- 1.17: Persian
+        pgf=await b.new_page(viewport={"width":1366,"height":768}, timezone_id="America/Los_Angeles"); errsf=[]
+        pgf.on("pageerror", lambda e: errsf.append(str(e)))
+        await pgf.add_init_script(INIT+";if(!localStorage.getItem('metro:settings'))localStorage.setItem('metro:settings',JSON.stringify({lang:'fa'}))"); await pgf.route("**/*", route)
+        await pgf.goto(URL); await pgf.wait_for_timeout(1300)
+        check("Persian: page is right to left", await pgf.evaluate("[document.documentElement.lang, document.documentElement.dir]")==["fa","rtl"])
+        check("Persian: heading and search box", await pgf.inner_text("#start-title")=="شروع" and "جستجوی" in await pgf.get_attribute("#search","placeholder"))
+        check("Persian: tile names stay as they are", "Wikipedia" in await pgf.evaluate("document.querySelector(\"#grid [title^='Wikipedia']\").textContent"))
+        check("Persian: the built-in Games folder is shown in Persian", "بازی‌ها" in await pgf.evaluate("[...document.querySelectorAll('#grid .tile.folder .label-text')].map(e=>e.textContent).join()"))
+        fdate=await pgf.inner_text("#date")
+        check("Persian: the date uses the Persian calendar and digits", any(ch in fdate for ch in "۰۱۲۳۴۵۶۷۸۹"), fdate)
+        check("Persian: the tile grid keeps its layout", await pgf.evaluate("getComputedStyle(document.querySelector('#grid-scroller')).direction")=="ltr")
+        await pgf.click("#grid [title^='Wikipedia']", button="right"); await pgf.wait_for_timeout(150)
+        items=await pgf.evaluate("[...document.querySelectorAll('#ctx .ctx-panel[data-level=\"0\"] .ctx-item')].map(e=>e.textContent)")
+        check("Persian: right-click menu", items[0]=="باز کردن در زبانه جدید" and items[-1]=="حذف", items)
+        await pgf.click("#ctx .ctx-item >> text=حذف"); await pgf.wait_for_timeout(300)
+        check("Persian: messages with names (Deleted “X”)", "«Wikipedia» حذف شد" in await pgf.inner_text("#toast"), await pgf.inner_text("#toast"))
+        await pgf.evaluate("openSettings()"); await pgf.wait_for_timeout(300)
+        check("Persian: Personalize", "شخصی‌سازی" in await pgf.inner_text('#settings .set-head'))
+        await pgf.select_option("#set-lang","en")
+        try: await pgf.wait_for_function("document.documentElement.dir==='ltr' && document.querySelector('#start-title').textContent==='Start'", timeout=8000)
+        except Exception: pass
+        got=await pgf.evaluate("[document.documentElement.dir, document.querySelector('#start-title').textContent, localStorage.getItem('metro:settings').slice(0,60)]")
+        check("language: switching to English reloads in English", got[:2]==["ltr","Start"], got)
+        check("no page errors (Persian)", not errsf, str(errsf))
+
         # ---- 1.14: more clocks and weather places, scroll to switch
         pg2=await b.new_page(viewport={"width":1440,"height":860}, timezone_id="America/Los_Angeles"); errs2=[]
         pg2.on("pageerror", lambda e: errs2.append(str(e)))
@@ -484,17 +717,27 @@ async def main():
         check("clocks: default extra clocks", await pg2.evaluate("settings.clocks.map(c=>c.name)")==["Los Angeles","New York","UTC","New Delhi"])
         check("clocks: your own time zone isn't repeated", await pg2.evaluate("clockList().map(c=>c.name||'local')")==["local","New York","UTC","New Delhi"])
         check("clocks: dots show 4", await pg2.evaluate("document.querySelectorAll('#clock-dots .cycle-dot').length")==4)
-        await pg2.hover("#clock-widget"); await pg2.mouse.wheel(0,100); await pg2.wait_for_timeout(300)
-        d1=await pg2.inner_text("#date")
-        check("clocks: scroll down shows New York", d1.startswith("New York (E"), d1)
+        BAR="(()=>{const r=document.querySelector('#info-bar').getBoundingClientRect();const c=document.querySelector('#clock-widget').getBoundingClientRect();return [Math.round(r.height),Math.round(r.top),Math.round(c.height)]})()"
+        bar0=await pg2.evaluate(BAR)
+        check("clocks: your own time has no city tag", await pg2.evaluate("document.querySelector('#clock-tag').hidden"))
+        await pg2.hover("#clock-widget"); await pg2.mouse.wheel(0,100); await pg2.wait_for_timeout(400)
+        d1=await pg2.text_content("#clock-tag")
+        check("clocks: scroll down shows New York, 3 hours ahead", d1.replace("\n"," ").startswith("New York") and "+3 h" in d1, d1)
+        bar1=await pg2.evaluate(BAR)
+        check("clocks: the bottom bar keeps its size and place", bar1==bar0, (bar0,bar1))
+        dl=await pg2.inner_text("#date")
+        check("clocks: the date line is just the date", not any(x in dl for x in ["New York","("]), dl)
         for _ in range(2): await pg2.mouse.wheel(0,100); await pg2.wait_for_timeout(300)
-        d3=await pg2.inner_text("#date"); t3=await pg2.inner_text("#time")
+        d3=(await pg2.text_content("#clock-tag")).replace("\n"," "); t3=await pg2.inner_text("#time")
         ist=await pg2.evaluate("new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit',hourCycle:'h12',timeZone:'Asia/Kolkata'}).formatToParts(new Date()).filter(p=>p.type!=='dayPeriod').map(p=>p.value).join('').trim()")
-        check("clocks: India shows IST and its own time", d3.startswith("New Delhi (IST)") and t3.replace("\n","").startswith(ist), (d3,t3,ist))
+        diff=await pg2.evaluate("tzDiff('Asia/Kolkata',new Date())")
+        check("clocks: India shows IST, how far ahead, and its own time", d3.startswith("New Delhi") and "IST" in d3 and "½ h" in diff and diff in d3 and t3.replace("\n","").startswith(ist), (d3,diff,t3,ist))
+        utc=await pg2.evaluate("(()=>{clockIndex=2;tickClock(true);const t=document.querySelector('#clock-tag').textContent;clockIndex=3;tickClock(true);return t})()")
+        check("clocks: UTC needs no second label", utc.count("UTC")==1, utc)
         await pg2.mouse.wheel(0,100); await pg2.wait_for_timeout(300)
         check("clocks: wraps back to your time", not await pg2.evaluate("clockWidget.classList.contains('remote')"))
         await pg2.mouse.wheel(0,-100); await pg2.wait_for_timeout(300)
-        check("clocks: scroll up goes back", (await pg2.inner_text("#date")).startswith("New Delhi"))
+        check("clocks: scroll up goes back", (await pg2.text_content("#clock-tag")).startswith("New Delhi"))
         # trackpad: tiny deltas add up, and one gesture doesn't skip several clocks
         await pg2.evaluate("clockIndex=0;tickClock(true)")
         for _ in range(12): await pg2.mouse.wheel(0,8)
@@ -525,6 +768,116 @@ async def main():
         check("weather: each place cached separately", cache==3, cache)
         check("settings: bad clocks from a backup are dropped", await pg2.evaluate("mergeSettings({clocks:[{tz:'Not/AZone',name:'x'},{tz:'Europe/Paris',name:'Paris'}]}).clocks.map(c=>c.name)")==["Paris"])
         check("no page errors (clocks and weather)", not errs2, str(errs2))
+
+        # ---- 1.20: trash while dragging
+        pg3, errs3 = await fresh(b)
+        check("trash: hidden until a drag starts", not await pg3.evaluate("document.querySelector('#trash').classList.contains('show')"))
+        n0=await pg3.evaluate("tiles.length")
+        box=await pg3.locator("#grid [title^='Wikipedia']").bounding_box()
+        await pg3.mouse.move(box['x']+20,box['y']+20); await pg3.mouse.down()
+        await pg3.mouse.move(box['x']+40,box['y']+40,steps=4); await pg3.wait_for_timeout(250)
+        check("trash: shows while dragging", await pg3.evaluate("document.querySelector('#trash').classList.contains('show')"))
+        tb=await pg3.locator("#trash").bounding_box()
+        await pg3.mouse.move(tb['x']+tb['width']/2,tb['y']+tb['height']/2,steps=8); await pg3.wait_for_timeout(250)
+        check("trash: turns red with the tile's name", await pg3.evaluate("document.querySelector('#trash').classList.contains('hot')") and 'Wikipedia' in await pg3.text_content("#trash-label"), await pg3.text_content("#trash-label"))
+        await pg3.mouse.up(); await pg3.wait_for_timeout(350)
+        check("trash: dropping deletes the tile", await pg3.evaluate("tiles.length")==n0-1 and not await pg3.evaluate("everyTile().some(x=>x.tile.title==='Wikipedia')"))
+        check("trash: hides again after the drop", not await pg3.evaluate("document.querySelector('#trash').classList.contains('show')"))
+        await pg3.click("#toast button >> text=Undo"); await pg3.wait_for_timeout(250)
+        check("trash: Undo brings it back", await pg3.evaluate("everyTile().some(x=>x.tile.title==='Wikipedia')"))
+        check("menu: shorter calendar item", await pg3.evaluate("(()=>{addMenu(100,100,null);const r=[...document.querySelectorAll('#ctx .ctx-item')].map(e=>e.textContent);hideMenu();return r.includes('Import calendar events')})()"))
+
+        # ---- 1.20: alarms
+        await pg3.evaluate("tiles.push({id:'al1',type:'note',title:'Note',text:'Dentist',color:'#fff',size:'medium',when:{at:Date.now()+3*3600e3,allDay:false}});commit()"); await pg3.wait_for_timeout(200)
+        await pg3.evaluate("openEditor({tile:findTile('al1').tile})"); await pg3.wait_for_timeout(250)
+        check("alarm: editor has the Alarm field (None for an old note)", await pg3.evaluate("document.querySelector('#ed-alarm').value")=="")
+        await pg3.evaluate("alarmsOn=false")
+        await pg3.select_option("#ed-alarm","10"); await pg3.wait_for_timeout(100)
+        check("alarm: picking one asks Chrome for alarms and notifications", await pg3.evaluate("__perm.some(p=>p.permissions&&p.permissions.includes('alarms')&&p.permissions.includes('notifications'))"))
+        await pg3.click("#ed-save"); await pg3.wait_for_timeout(250)
+        check("alarm: saved with the note", await pg3.evaluate("findTile('al1').tile.alarm")==10)
+        await pg3.click("#grid .tile[data-id='al1']", button="right"); await pg3.wait_for_timeout(150)
+        await pg3.hover("#ctx .ctx-item >> text=Alarm"); await pg3.wait_for_timeout(400)
+        on=await pg3.evaluate("[...document.querySelectorAll('#ctx .ctx-item.on')].map(e=>e.textContent)")
+        check("alarm: menu shows the current choice", on==["10 minutes before"], on)
+        await pg3.click("#ctx .ctx-item >> text=1 day before"); await pg3.wait_for_timeout(150)
+        check("alarm: menu changes it", await pg3.evaluate("findTile('al1').tile.alarm")==1440)
+        # without Chrome's notifications the page rings it itself, at the alarm's time
+        await pg3.evaluate("alarmsOn=false; const t=findTile('al1').tile; t.alarm=5; t.when.at=Date.now()+4*60e3; commit(); checkNoteTimes()"); await pg3.wait_for_timeout(200)
+        check("alarm: rings on the page when Chrome can't", 'Dentist' in await pg3.text_content("#toast"), await pg3.text_content("#toast"))
+        await pg3.evaluate("tiles.push({id:'al2',type:'note',title:'Note',text:'Quiet',color:'#fff',size:'medium',alarm:5,when:{at:Date.now()+4*60e3,allDay:false}});alarmsOn=true;document.querySelector('#toast').textContent='';checkNoteTimes()")
+        check("alarm: no double ring on the page when Chrome rings it", 'Quiet' not in await pg3.text_content("#toast"))
+        check("alarm: all-day notes ring at 9 AM", await pg3.evaluate("(()=>{const d=new Date(2027,0,5).getTime();return alarmDue({alarm:60,when:{at:d,allDay:true}})===d+8*3600e3})()"))
+        leads=await pg3.evaluate(r"""Notes.parseIcs('BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:x\nSUMMARY:Dentist\nDESCRIPTION:Bring card\nDTSTART:20270110T170000Z\nBEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:Reminder\nTRIGGER:-PT15M\nEND:VALARM\nEND:VEVENT\nBEGIN:VEVENT\nUID:y\nSUMMARY:Trip\nDTSTART;VALUE=DATE:20270112\nBEGIN:VALARM\nTRIGGER:-PT15H\nEND:VALARM\nEND:VEVENT\nBEGIN:VEVENT\nUID:z\nSUMMARY:Plain\nDTSTART:20270110T170000Z\nEND:VEVENT\nEND:VCALENDAR').items.map(i=>[i.alarm,i.text])""")
+        check("alarm: calendar files bring their alarms", [l[0] for l in leads]==[15,1440,None], leads)
+        check("alarm: an alarm's text isn't mixed into the event", leads[0][1]=="Dentist\nBring card", leads[0][1])
+        await pg3.evaluate("document.querySelectorAll('#toast button').forEach(b=>b.remove())")
+        await pg3.click("#grid .tile[data-id='al1']", button="right"); await pg3.wait_for_timeout(150)
+        await pg3.click("#ctx .ctx-item >> text=Remove the time"); await pg3.wait_for_timeout(150)
+        check("alarm: Remove the time removes the alarm too", await pg3.evaluate("(()=>{const t=findTile('al1').tile;return !t.when && t.alarm==null})()"))
+
+        # ---- 1.20: past events
+        await pg3.evaluate("""(()=>{const now=Date.now();tiles=tiles.filter(t=>t.type!=='note');
+          tiles.push({id:'p1',type:'note',title:'Note',text:'Done meeting',color:'#fff',size:'medium',done:true,when:{at:now-3600e3,allDay:false}});
+          tiles.push({id:'p2',type:'note',title:'Note',text:'My overdue to-do',color:'#fff',size:'medium',when:{at:now-3*864e5,allDay:false}});
+          tiles.push({id:'p3',type:'note',title:'Note',text:'Imported old',color:'#fff',size:'medium',icsUid:'u3',when:{at:now-2*864e5,allDay:false}});
+          tiles.push({id:'p4',type:'note',title:'Note',text:'Weekly',color:'#fff',size:'medium',done:true,repeat:{freq:'weekly',interval:1,from:now-864e5},when:{at:now-864e5,allDay:false}});
+          tiles.push({id:'p5',type:'note',title:'Note',text:'Imported yesterday-ish',color:'#fff',size:'medium',icsUid:'u5',when:{at:now-3*3600e3,allDay:false}});
+          tiles.push({id:'p6',type:'note',title:'Note',text:'Done early',color:'#fff',size:'medium',done:true,when:{at:now+3600e3,allDay:false}});
+          tiles.push({id:'p7',type:'note',title:'Note',text:'No time',color:'#fff',size:'medium',done:true});commit()})()""")
+        await pg3.evaluate("tidyPastEvents()"); await pg3.wait_for_timeout(200)
+        inside=await pg3.evaluate("(tiles.find(t=>t.pastEvents)||{children:[]}).children.map(t=>t.id).sort()")
+        check("past events: done and old imported events move to Past events", inside==["p1","p3"], inside)
+        check("past events: the folder is called Past events", await pg3.evaluate("tiles.find(t=>t.pastEvents).title")=="Past events")
+        check("past events: toast with Undo", "Moved 2 past events" in await pg3.text_content("#toast"), await pg3.text_content("#toast"))
+        await pg3.click("#toast button >> text=Undo"); await pg3.wait_for_timeout(200)
+        check("past events: Undo puts them back", await pg3.evaluate("['p1','p3'].every(id=>tiles.some(t=>t.id===id))"))
+        await pg3.evaluate("tidyPastEvents()"); await pg3.wait_for_timeout(100)
+        check("past events: after Undo they stay put", await pg3.evaluate("['p1','p3'].every(id=>tiles.some(t=>t.id===id))"))
+        await pg3.evaluate("tiles.push({id:'p8',type:'note',title:'Note',text:'Gone',color:'#fff',size:'medium',done:true,when:{at:Date.now()-60e3,allDay:false}});updateSetting(s=>{s.pastEvents='delete'});commit();tidyPastEvents()"); await pg3.wait_for_timeout(150)
+        check("past events: Delete mode deletes", not await pg3.evaluate("!!findTile('p8')"))
+        await pg3.evaluate("tiles.push({id:'p9',type:'note',title:'Note',text:'Kept',color:'#fff',size:'medium',done:true,when:{at:Date.now()-60e3,allDay:false}});updateSetting(s=>{s.pastEvents='keep'});commit();tidyPastEvents()")
+        check("past events: Keep mode keeps", await pg3.evaluate("!!findTile('p9') && !findTile('p9').parent"))
+        await pg3.evaluate("openSettings()"); await pg3.wait_for_timeout(250)
+        check("past events: setting in Personalize", await pg3.evaluate("document.querySelector('#set-past [data-value=keep]').getAttribute('aria-pressed')==='true'"))
+        await pg3.click("#set-past button >> text=Move to Past events"); await pg3.wait_for_timeout(150)
+        check("past events: setting changes", await pg3.evaluate("settings.pastEvents")=="move")
+        await pg3.evaluate("closeSettings()")
+        kept=await pg3.evaluate("sanitizeTiles([{id:'k',type:'note',text:'x',when:{at:5e12,allDay:false},alarm:15,alarmSnooze:5e12,alarmFired:4e12,pastMoved:true},{id:'f',type:'folder',title:'Past events',pastEvents:true,children:[]},{id:'bad',type:'note',text:'y',when:{at:5e12},alarm:7}])")
+        check("saved alarms and Past events survive loading", kept[0].get('alarm')==15 and kept[0].get('alarmSnooze')==5e12 and kept[0].get('pastMoved') and kept[1].get('pastEvents') and 'alarm' not in kept[2], kept)
+        check("no page errors (1.20)", not errs3, str(errs3))
+
+        # ---- 1.20: What's new, once per update, and a welcome on a new install
+        async def news_page(seen, tiles_saved, version="1.20.0"):
+            pg=await b.new_page(viewport={"width":1440,"height":860}); errs=[]
+            pg.on("pageerror", lambda e: errs.append(str(e)))
+            pre="if(!sessionStorage.getItem('once')){sessionStorage.setItem('once','1');"
+            pre+=("localStorage.setItem('metro:seenVersion',JSON.stringify(%s));" % json.dumps(seen)) if seen else "localStorage.removeItem('metro:seenVersion');"
+            pre+=("localStorage.setItem('metro:tiles','[]');" if tiles_saved else "")+"}"
+            await pg.add_init_script(INIT.replace("version:'test'",f"version:'{version}'").replace("if(!localStorage.getItem('metro:seenVersion'))","if(false)")+pre)
+            await pg.route("**/*", route); await pg.goto(URL); await pg.wait_for_timeout(1300)
+            return pg, errs
+        pn, errsn = await news_page("1.19.0", True)
+        check("what's new: shows after an update", await pn.evaluate("!document.querySelector('#wn-overlay').hidden"))
+        check("what's new: lists this version's news", await pn.evaluate("document.querySelectorAll('#wn-list .wn-item').length")==4)
+        check("what's new: title", "What’s new" in await pn.text_content("#wn-title"))
+        await pn.click("#wn-ok"); await pn.wait_for_timeout(200)
+        check("what's new: Got it closes it", await pn.evaluate("document.querySelector('#wn-overlay').hidden"))
+        await pn.reload(); await pn.wait_for_timeout(1300)
+        check("what's new: only once", await pn.evaluate("document.querySelector('#wn-overlay').hidden"))
+        await pn.evaluate("openSettings()"); await pn.wait_for_timeout(250)
+        await pn.click("#set-whatsnew"); await pn.wait_for_timeout(250)
+        check("what's new: link in Personalize", await pn.evaluate("!document.querySelector('#wn-overlay').hidden"))
+        await pn.click("#wn-list .wn-item >> nth=2 >> .link-btn"); await pn.wait_for_timeout(500)
+        check("what's new: Show me opens the right place", await pn.evaluate("document.querySelector('#settings').classList.contains('open')"))
+        check("no page errors (what's new)", not errsn, str(errsn))
+        pw, errsw = await news_page(None, False)
+        check("welcome: a new install gets a welcome", "Welcome" in await pw.text_content("#wn-title") and await pw.evaluate("!document.querySelector('#wn-overlay').hidden"))
+        pu, errsu = await news_page("1.20.0", True)
+        check("what's new: nothing new, nothing shown", await pu.evaluate("document.querySelector('#wn-overlay').hidden"))
+        pk, errsk = await news_page("1.18.0", True)
+        check("what's new: skipped versions merge (no older news, still this one's)", await pk.evaluate("document.querySelectorAll('#wn-list .wn-item').length")==4)
+        check("no page errors (welcome)", not (errsw or errsu or errsk), str(errsw+errsu+errsk))
 
         await b.close()
     print(f"\n{sum(ok for _,ok in results)}/{len(results)} passed")

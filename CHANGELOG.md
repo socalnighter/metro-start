@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.20.0
+- New: alarms for notes. A note with a time can ring at the time, 5, 10, 15 or 30 minutes before, an hour before or a day before (tile editor → Alarm, or right-click → Alarm). Chrome shows the alarm as a notification with Snooze 10 min and Done, even when no new tab is open, as long as Chrome is running; alarms missed while the computer slept ring when it wakes (up to an hour late). All-day notes ring at 9 AM. Chrome asks once for permission to show notifications; without it, alarms ring on the Start page while one is open. A soft chime plays on the page; Personalize → Notes and events → Alarm sound turns it (and the notification sound) off.
+- New: imported calendar events keep their own reminders as alarms (rounded to the nearest choice). Fixed: an event's reminder text could replace its description when importing.
+- New: drag to delete. While you drag a tile, a trash appears at the bottom of the screen (also inside folders); drop the tile on it to delete it. Undo brings it back.
+- New: past events tidy themselves up. Once a one-time event is over (marked done and its time has passed, or an imported event more than a day ago), it moves into a Past events folder, with Undo. Personalize → Notes and events chooses Keep it, Move to Past events (the default) or Delete it. Notes without a time, repeating notes and your own overdue to-dos are never touched, and an event you move out of Past events stays where you put it.
+- New: What's new. After an update with new features, a short band shows what changed, once on each computer (versions you skipped are combined), with Show me buttons. New installs get a short welcome instead. Personalize has a What's new link to see it again.
+- Changed: the menu item is now just "Import calendar events".
+- Fixed: after dropping a tile in some places, Start could think a drag was still going on.
+
+## 1.19.0
+- New: import calendar events. + → Import calendar events (.ics)… reads a calendar file exported from Google Calendar, Outlook, Apple Calendar and others. Pick the events you want (upcoming ones are listed by time; past ones too if you ask), and each becomes a note with its time, place and description, in a folder named after the calendar. Time zones (including Outlook's Windows names), all-day events, to-dos and repeating events (daily, weekly, monthly such as "2nd Tuesday", yearly, with skipped dates and end dates) are understood. Importing the same file again updates those notes instead of adding copies.
+- New: repeating notes. A note can repeat every day, week, month or year (tile editor → Repeat); when its time passes, or you mark it done, it moves on to the next time. Repeating notes show ↻.
+- New: "Coming up" in the bottom bar: the next 3 (or 5) notes with a time, in order, shown whenever there are any. Select one to go to its note (its folder opens and the note blinks). Personalize → Widgets turns it off or switches between 3 and 5.
+- Folders show notes as little calendar pages (or a note icon) in their preview.
+- Notes show short day names ("Tue · 7:00 PM") so the time fits on medium tiles.
+
+## 1.18.0
+- Notes: web and email addresses in a note are now links. Click one to open it (Ctrl+click for a new tab); click anywhere else in the note to edit it.
+- Notes can have a time, like a calendar event. A small calendar page and "Today · 3:00 PM · in 25 min" appear at the top of the note; it pulses when the time comes, turns red when it's overdue, and fades when you mark it done. Small note tiles show just the calendar page.
+- Type a time in a note ("Dentist Friday 3pm", "tomorrow at noon", "Dec 15") and Metro Start offers it; one click adds it. Or right-click → Add a time… to pick one, all day or at a set time.
+- When a note's time comes and Start is open, a reminder pops up with Snooze 10 min and Done.
+- Right-click → Add to calendar sends the note to Google Calendar or Outlook.com, or saves a calendar file (.ics) for Apple Calendar, Outlook and others.
+
+## 1.17.1
+- Fixed: typing in a note lost focus after a few letters. Chrome reports saved data back with its keys in a different order, so Metro Start didn't recognize its own saves and redrew Start each time, throwing away the note box. Saves are now compared regardless of key order (which also stops needless redraws after every change), and an open note now survives a redraw with its text and cursor.
+- Fixed: closing a note and quickly reopening it could lose what you typed the second time.
+
+## 1.17.0
+- New: group names. Click the space above a group to name it (Enter saves, Esc cancels); groups without a name show a faint "Name group" when you point at them.
+- New: zoomed-out view. Ctrl+scroll, a trackpad pinch or the new button next to + shrinks Start so every group fits. Click a group to jump to it; drag a group onto another to move it (names move with their groups). Esc or Ctrl+scroll up comes back.
+- New: note tiles. + → Add a note gives a sticky note you type into right on Start; it saves as you type, and search finds notes by their text.
+- New: sync across computers (Personalize → Sync and backup, off until you turn it on). Tiles, folders, notes, group names and settings go through Chrome's own sync for the Google account signed in to Chrome. Pictures you upload stay on the computer they were added on. When turning it on, if another computer already synced, you choose which Start screen to keep. Changes made on a computer while offline aren't overwritten by an older copy.
+- New: Persian (فارسی). Personalize → Language (Automatic follows Chrome's language). Menus, settings, messages and games are translated; the page flows right to left; the clock and date use the Persian calendar and digits. The tile grid keeps its layout, and your own tile names are never translated.
+- Changed: another city's clock now shows its name, time zone and how far ahead or behind it is in a small tag floating above the clock, and the time slides in when you switch, so the bottom bar keeps its size.
+- Fixed: in Cat Nap a crossed-out square could not be cleared (clicking it tried to place a cat and cost a heart). Now a click crosses out or clears, a double-click or right-click places a cat, and clicking a cat takes it away. Crossing out never costs a heart.
+
 ## 1.16.0
 - New: a Headlines style for news feed tiles, like the Windows 8.1 News tile. A large tile shows the three newest stories, each with a small picture; wide shows two; medium shows two titles. The site's icon sits in the corner, and each headline opens its own story (Ctrl+click or middle-click for a new tab). New feed tiles start in this style as large tiles; switch any tile between Headlines and Top story with right-click → Style, or in the tile editor. When a feed has no pictures, the headlines use the tile's full width.
 - Tests: the folder drag check now drags with real mouse steps, so it no longer fails now and then.

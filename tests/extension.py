@@ -20,6 +20,53 @@ def overlaps(p):
         for bn,b in v[i+1:]:
             if a[0] < b[0]+b[2] and b[0] < a[0]+a[2] and a[1] < b[1]+b[3] and b[1] < a[1]+a[3]: out.append((an,bn))
     return out
+async def alarm_tests(p):
+    """1.20 alarms, with a copy of the extension where alarms and notifications are already allowed
+    (a test can't click Chrome's permission prompt)."""
+    import json, shutil
+    tmp=tempfile.mkdtemp(prefix="metro-start-alarms-"); ext=os.path.join(tmp,"ext")
+    shutil.copytree(EXT, ext, ignore=shutil.ignore_patterns('.git','tests','*.zip'))
+    m=json.load(open(os.path.join(ext,"manifest.json"))); m["permissions"]+= ["alarms","notifications"]
+    json.dump(m, open(os.path.join(ext,"manifest.json"),"w"))
+    ctx=await p.chromium.launch_persistent_context(os.path.join(tmp,"profile"), **LAUNCH, headless=True, viewport={"width":1440,"height":860},
+        args=["--headless=new",f"--disable-extensions-except={ext}",f"--load-extension={ext}"])
+    await ctx.route("**/*", lambda r: r.abort() if r.request.url.startswith('http') else r.continue_())
+    sw=ctx.service_workers[0] if ctx.service_workers else await ctx.wait_for_event("serviceworker")
+    check("alarms: the background script runs", "background.js" in sw.url, sw.url)
+    pg=await ctx.new_page(); errs=[]; pg.on("pageerror", lambda e: errs.append(str(e)))
+    await pg.goto("chrome://newtab/"); await asyncio.sleep(1.5)
+    check("alarms: the page knows Chrome can ring them", await pg.evaluate("checkAlarms()"))
+    await pg.evaluate("""(()=>{const now=Date.now();tiles.push({id:'a1',type:'note',title:'Note',text:'Dentist\\nBring the card',color:'#fff',size:'medium',alarm:10,when:{at:now+2*3600e3,allDay:false}},
+      {id:'a2',type:'note',title:'Note',text:'Standup',color:'#fff',size:'medium',alarm:0,repeat:{freq:'daily',interval:1,from:now+3600e3},when:{at:now+3600e3,allDay:false}},
+      {id:'a3',type:'note',title:'Note',text:'No alarm',color:'#fff',size:'medium',when:{at:now+3600e3,allDay:false}});commit()})()""")
+    await asyncio.sleep(1.5)
+    al=await sw.evaluate("chrome.alarms.getAll().then(a=>a.map(x=>[x.name,x.scheduledTime]))")
+    names=sorted(a[0] for a in al)
+    check("alarms: one Chrome alarm per note with an alarm", names==["note:a1","note:a2"], al)
+    at1=await pg.evaluate("findTile('a1').tile.when.at")
+    check("alarms: rings 10 minutes before", any(n=="note:a1" and abs(t-(at1-600000))<2000 for n,t in al), (al, at1))
+    await pg.evaluate("(()=>{const t=findTile('a1').tile;t.alarm=60;commit()})()"); await asyncio.sleep(1.5)
+    al=dict(await sw.evaluate("chrome.alarms.getAll().then(a=>a.map(x=>[x.name,x.scheduledTime]))"))
+    check("alarms: changing the alarm moves it", abs(al.get("note:a1",0)-(at1-3600000))<2000, al)
+    await sw.evaluate("ring({name:'note:a1'})"); await asyncio.sleep(0.8)
+    shown=await sw.evaluate("chrome.notifications.getAll()")
+    check("alarms: ringing shows a notification", "note:a1" in shown, shown)
+    check("alarms: and remembers it rang", await sw.evaluate("chrome.storage.local.get('tiles').then(r=>r.tiles.find(t=>t.id==='a1').alarmFired)")==at1-3600000)
+    await sw.evaluate("onButton('note:a1',0)"); await asyncio.sleep(1.2)
+    snooze=await sw.evaluate("chrome.storage.local.get('tiles').then(r=>r.tiles.find(t=>t.id==='a1').alarmSnooze)")
+    al=dict(await sw.evaluate("chrome.alarms.getAll().then(a=>a.map(x=>[x.name,x.scheduledTime]))"))
+    check("alarms: Snooze rings again in 10 minutes", snooze and abs(al.get("note:a1",0)-snooze)<2000, (snooze, al))
+    await sw.evaluate("onButton('note:a2',1)"); await asyncio.sleep(1.2)
+    a2=await sw.evaluate("chrome.storage.local.get('tiles').then(r=>r.tiles.find(t=>t.id==='a2'))")
+    check("alarms: Done on a repeating note moves it to its next time", not a2.get('done') and a2['when']['at']>at1, a2['when'])
+    await asyncio.sleep(1)
+    check("alarms: the page shows those changes", await pg.evaluate("!!findTile('a1').tile.alarmSnooze"))
+    await pg.evaluate("(()=>{const t=findTile('a1').tile;t.done=true;commit()})()"); await asyncio.sleep(1.5)
+    names=sorted(a[0] for a in await sw.evaluate("chrome.alarms.getAll().then(a=>a.map(x=>[x.name,x.scheduledTime]))"))
+    check("alarms: a done note's alarm is cleared", names==["note:a2"], names)
+    check("no page errors (alarms)", not errs, errs)
+    await ctx.close()
+
 async def main():
     async with async_playwright() as p:
         ctx=await p.chromium.launch_persistent_context(tempfile.mkdtemp(prefix="metro-start-test-"), **LAUNCH,
@@ -27,7 +74,8 @@ async def main():
         await ctx.route("**/*", lambda r: r.abort() if r.request.url.startswith('http') else r.continue_())
         pg=await ctx.new_page(); errs=[]
         pg.on("pageerror", lambda e: errs.append(str(e)))
-        await pg.goto("chrome://newtab/"); await asyncio.sleep(1)
+        await pg.goto("chrome://newtab/"); await asyncio.sleep(1.5)
+        check("welcome: a new install gets a welcome once", await pg.evaluate("!document.querySelector('#wn-overlay').hidden && document.querySelector('#wn-title').textContent.includes('Welcome')"))
         # a fixed, flat layout so these checks don't depend on the default tiles
         await pg.evaluate("""chrome.storage.local.set({tiles: [link('Google','https://www.google.com','#2d89ef','wide'), link('YouTube','https://www.youtube.com','#ee1111'),
           link('Gmail','https://mail.google.com','#b91d47'), link('Maps','https://maps.google.com','#1e7145','small'), link('Drive','https://drive.google.com','#e3a21a','small'),
@@ -141,8 +189,47 @@ async def main():
         check("feed tile without access asks to allow", "Select to let Metro Start read" in await pg.inner_text("#grid [data-id=feedx]"))
         await pg.hover("#clock-widget"); await pg.mouse.wheel(0,100); await asyncio.sleep(0.4)
         check("clock switches on scroll", await pg.evaluate("clockWidget.classList.contains('remote')"))
+        # 1.17.1: typing a note at a normal pace keeps focus (Chrome reports our own saves back; they mustn't redraw Start)
+        await pg.evaluate("closeSettings && closeSettings()")
+        await pg.click("#btn-add"); await pg.click("#ctx .ctx-item >> text=Add a note"); await asyncio.sleep(0.5)
+        for ch in "hello world":
+            await pg.keyboard.type(ch); await asyncio.sleep(0.2)
+        await asyncio.sleep(1)
+        check("note: focus stays while typing", await pg.evaluate("document.activeElement.classList.contains('note-input')"))
+        check("note: everything typed is saved", await pg.evaluate("chrome.storage.local.get('tiles').then(r=>r.tiles.find(t=>t.type==='note').text)")=="hello world")
+        await pg.keyboard.press("Escape"); await asyncio.sleep(0.3)
+        rer=await pg.evaluate("(()=>{let n=0;const o=window.renderGrid;window.renderGrid=(...a)=>{n++;return o(...a)};window.__rg=()=>n;return 0})()")
+        await pg.evaluate("(()=>{const t=tiles.find(t=>t.type==='link');t.title=t.title+' x';commit()})()"); await asyncio.sleep(1)
+        check("our own saves don't redraw Start again", await pg.evaluate("__rg()")==1, await pg.evaluate("__rg()"))
+        # 1.17: sync through chrome.storage.sync (works without a signed-in account; it just stays on this computer)
+        await pg.evaluate("openSettings()"); await asyncio.sleep(0.4)
+        await pg.click("#set-sync"); await asyncio.sleep(4.5)
+        meta=await pg.evaluate("chrome.storage.sync.get('ms:meta').then(r=>r['ms:meta'])")
+        check("sync: turning it on saves a copy to Chrome sync", bool(meta) and meta['n']>=1 and meta['size']<100000, meta)
+        check("sync: status says synced", "Synced" in await pg.inner_text("#sync-status"), await pg.inner_text("#sync-status"))
+        # uploaded pictures don't go to sync
+        await pg.evaluate("(()=>{const t=tiles.find(t=>t.type==='link');t.icon={mode:'image',src:'data:image/png;base64,'+'A'.repeat(4000),fill:true};commit()})()"); await asyncio.sleep(4.5)
+        payload=await pg.evaluate("(async()=>{const m=(await chrome.storage.sync.get('ms:meta'))['ms:meta'];const keys=[...Array(m.n).keys()].map(i=>'ms:'+i);const g=await chrome.storage.sync.get(keys);return Sync._unpack(keys.map(k=>g[k]).join(''))})()")
+        check("sync: uploaded tile pictures stay on this computer", "data:image/png" not in payload and '"localPic":true' in payload)
+        # another computer saves a newer copy: this one picks it up
+        await pg.evaluate("""(async()=>{const d={v:1,tiles:[{id:'other1',type:'link',title:'From the other computer',url:'https://other.example/',color:'#00a300',size:'wide',icon:{mode:'favicon'}}],settings:{...JSON.parse(JSON.stringify(settings)),groupNames:{0:'Synced group'}}};
+          const packed=await Sync._pack(JSON.stringify(d));const items={'ms:meta':{v:1,n:1,size:packed.length,at:Date.now()+1000,device:'otherpc'},'ms:0':packed};await chrome.storage.sync.set(items)})()""")
+        await asyncio.sleep(1.5)
+        got=await pg.evaluate("[tiles.map(t=>t.title), settings.groupNames[0]]")
+        check("sync: a newer copy from another computer is used", got==[["From the other computer"],"Synced group"], got)
+        check("sync: and saved on this computer", await pg.evaluate("chrome.storage.local.get('tiles').then(r=>r.tiles.map(t=>t.title))")==["From the other computer"])
+        # an older copy from another computer doesn't overwrite newer changes made here
+        await pg.evaluate("(()=>{tiles.push({id:'mine1',type:'link',title:'Made here',url:'https://mine.example/',color:'#2b5797',size:'medium',icon:{mode:'favicon'}});commit()})()"); await asyncio.sleep(0.3)
+        await pg.evaluate("""(async()=>{const d={v:1,tiles:[],settings:JSON.parse(JSON.stringify(settings))};const packed=await Sync._pack(JSON.stringify(d));
+          await chrome.storage.sync.set({'ms:meta':{v:1,n:1,size:packed.length,at:Date.now()-60000,device:'otherpc2'},'ms:0':packed})})()""")
+        await asyncio.sleep(1.5)
+        check("sync: an older copy doesn't erase newer changes", "Made here" in await pg.evaluate("tiles.map(t=>t.title)"))
+        await pg.click("#set-sync"); await asyncio.sleep(0.3)
+        check("sync: can be turned off", await pg.evaluate("chrome.storage.local.get('syncOn').then(r=>r.syncOn)")==False)
+        check("what's new: not shown again", await pg.evaluate("document.querySelector('#wn-overlay').hidden"))
         check("no page errors", not errs, errs)
         await ctx.close()
+        await alarm_tests(p)
     print(f"{sum(res)}/{len(res)} passed")
 asyncio.run(main())
 sys.exit(0 if all(res) else 1)

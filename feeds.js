@@ -210,6 +210,10 @@ const Feeds = (() => {
   const remember = (url, feed) => save(url, { at: Date.now(), title: feed.title, site: feed.site, items: feed.items, seen: Date.now() });
 
   function ago(t) {
+    const out = agoEn(t);
+    return typeof I18N !== 'undefined' && out ? I18N.translateAgo(out) : out;
+  }
+  function agoEn(t) {
     if (!t) return '';
     const m = Math.round((Date.now() - t) / 60e3);
     if (m < 1) return 'now';

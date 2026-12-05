@@ -80,7 +80,7 @@ button { font-family: var(--font); }
 #search:focus::placeholder { color: #707070; }
 #search-hint { position: absolute; top: 100%; left: 0; margin-top: 5px; font-size: 12px; opacity: .8; white-space: nowrap; }
 
-#top-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+#top-actions { margin-inline-start: auto; display: flex; align-items: center; gap: 6px; }
 #user { display: flex; align-items: center; gap: 12px; margin-right: 14px; font: 300 22px var(--font-light); }
 #avatar {
   width: 40px; height: 40px;
@@ -116,7 +116,59 @@ button { font-family: var(--font); }
   display: grid;
   grid-template-rows: repeat(6, var(--unit));
   gap: var(--gap);
-  padding: 20px var(--edge);
+  padding: 46px var(--edge) 20px;
+  position: relative;
+}
+/* zoomed-out view: every group at a glance; tiles are just pictures, each group is one button */
+body.zoomed #grid .tile { pointer-events: none; }
+body.zoomed #grid .group-title { pointer-events: none; font-size: 44px; opacity: 1; bottom: calc(100% + 18px); }
+body.zoomed #grid .group-title.unnamed { opacity: 0; }
+.group-block {
+  position: relative;
+  z-index: 2;
+  margin: -14px;
+  cursor: pointer;
+  outline: none;
+  touch-action: none;
+  transition: background .12s, box-shadow .12s;
+}
+.group-block:hover, .group-block:focus-visible { background: rgba(255, 255, 255, .12); box-shadow: inset 0 0 0 6px rgba(255, 255, 255, .7); }
+.group-block.lifting { z-index: 5; background: rgba(255, 255, 255, .18); box-shadow: 0 20px 60px rgba(0, 0, 0, .45), inset 0 0 0 6px #fff; cursor: grabbing; }
+.group-block.drop-target { box-shadow: inset 0 0 0 10px #fff; }
+#btn-zoom[aria-pressed="true"] { background: rgba(255, 255, 255, .2); }
+#grid.zoom-out { animation: zoom-out .28s cubic-bezier(.1, .9, .2, 1); }
+#grid.zoom-in { animation: zoom-in .28s cubic-bezier(.1, .9, .2, 1); }
+@keyframes zoom-out { from { opacity: 0; transform: scale(1.6); } }
+@keyframes zoom-in { from { opacity: 0; transform: scale(.7); } }
+
+/* group names sit in the strip above each group */
+.group-title {
+  position: absolute;
+  left: 0; right: 0;
+  bottom: calc(100% + 8px);
+  font: 300 20px/1.2 var(--font-light);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: text;
+  outline: none;
+  transition: opacity .15s;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+}
+.group-title.unnamed { opacity: 0; font-size: 16px; }
+#grid:hover .group-title.unnamed { opacity: .3; }
+#grid .group-title.unnamed:hover, .group-title.unnamed:focus-visible, .group-title.editing { opacity: 1; }
+.group-title:focus-visible { text-decoration: underline; text-underline-offset: 4px; }
+.group-title-input {
+  width: 100%;
+  padding: 0 4px;
+  font: inherit;
+  font-size: 20px;
+  color: inherit;
+  background: rgba(0, 0, 0, .25);
+  border: 0;
+  border-bottom: 2px solid #fff;
+  outline: none;
 }
 #empty-hint {
   position: absolute;
@@ -239,7 +291,7 @@ button { font-family: var(--font); }
 .tile.site.size-large .site-icon .tile-letter { font-size: calc(var(--unit) * .72); }
 .tile.site.size-large .site-name { font-size: 19px; -webkit-line-clamp: 3; }
 .tile.site.size-large .site-url { font-size: 13px; }
-.check.sub-option { margin-left: 24px; }
+.check.sub-option { margin-inline-start: 24px; }
 
 /* folders: a tab on the top edge, a folder icon before the name, and a chevron by the count */
 .tile.folder {
@@ -358,6 +410,193 @@ button { font-family: var(--font); }
 .tile.feed-list-style.size-medium .feed-row-title { font-size: 12px; line-height: 1.25; -webkit-line-clamp: 3; }
 .tile.feed-list-style.size-medium .feed-corner { width: 16px; height: 16px; }
 
+/* note tiles: a sticky note on Start */
+.tile.note { display: block; cursor: text; }
+.tile.note.on-light { color: #1d1d1d; }
+.note-text {
+  position: absolute;
+  inset: 12px 12px 34px;
+  font-size: 15px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 80%, transparent);
+  mask-image: linear-gradient(to bottom, #000 80%, transparent);
+}
+.note-text.empty { opacity: .6; font-style: italic; -webkit-mask-image: none; mask-image: none; }
+.tile.note.size-large .note-text { font-size: 17px; }
+.tile.note.size-medium .note-text { font-size: 13px; inset: 9px 9px 30px; }
+.note-input {
+  position: absolute;
+  inset: 8px 8px 30px;
+  width: auto; height: auto;
+  padding: 4px;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.4;
+  color: inherit;
+  background: rgba(255, 255, 255, .18);
+  border: 0;
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+  resize: none;
+}
+.tile.note.size-medium .note-input { font-size: 13px; }
+.note-label { position: absolute; left: 12px; bottom: 8px; display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; opacity: .85; }
+.note-icon { display: inline-grid; width: 16px; height: 16px; }
+.note-icon svg { width: 100%; height: 100%; }
+.tile.note.size-small .note-icon { width: calc(var(--unit) * .45); height: calc(var(--unit) * .45); }
+.tile.note.editing { cursor: auto; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); z-index: 3; }
+
+/* notes: links */
+.note-link { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; cursor: pointer; overflow-wrap: anywhere; }
+.note-link:hover { text-decoration-thickness: 2px; }
+.tile.note:not(.on-light) .note-link { text-decoration-color: rgba(255, 255, 255, .75); }
+/* notes with a time: a calendar strip on top */
+.note-when { position: absolute; left: 10px; right: 10px; top: 10px; display: flex; align-items: center; gap: 9px; min-width: 0; }
+.cal-page {
+  flex: none;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  width: 34px;
+  height: 36px;
+  overflow: hidden;
+  text-align: center;
+  background: #fff;
+  color: #1d1d1d;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .25);
+}
+.cal-month { font-size: 9px; line-height: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #fff; background: #e51400; }
+.cal-day { font-size: 18px; line-height: 24px; font-weight: 600; }
+.note-when-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.note-when-day { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.note-when-rel { font-size: 12px; opacity: .8; white-space: nowrap; }
+.tile.note.has-when .note-text { top: 56px; }
+.tile.note.has-when .note-input { top: 54px; }
+.tile.note.size-medium.has-when .note-text { top: 52px; }
+.tile.note.size-medium .note-when { left: 8px; right: 8px; top: 8px; gap: 7px; }
+.tile.note.size-medium .cal-page { width: 30px; height: 32px; }
+.tile.note.size-medium .cal-day { font-size: 16px; line-height: 20px; }
+.tile.note.size-medium .note-when-day { font-size: 12px; }
+.tile.note.size-large .cal-page { width: 42px; height: 46px; }
+.tile.note.size-large .cal-month { font-size: 11px; line-height: 15px; }
+.tile.note.size-large .cal-day { font-size: 23px; line-height: 31px; }
+.tile.note.size-large .note-when-day { font-size: 15px; }
+.tile.note.size-large.has-when .note-text { top: 66px; }
+.tile.note.size-small .cal-page { width: 46%; height: 50%; min-width: 30px; min-height: 32px; }
+/* states: soon (within the hour), now, overdue, done */
+.tile.note.when-soon .note-when-rel { opacity: 1; font-weight: 700; }
+.tile.note.when-now { animation: note-ring 1.6s ease-in-out infinite; }
+.tile.note.when-now .note-when-rel { opacity: 1; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+@keyframes note-ring { 50% { box-shadow: inset 0 0 0 4px rgba(255, 255, 255, .9), 0 0 0 3px rgba(0, 0, 0, .15); } }
+.tile.note.when-overdue .note-when-rel { opacity: 1; font-weight: 700; color: #b91d47; }
+.tile.note.when-overdue:not(.on-light) .note-when-rel { color: #fff; background: #b91d47; padding: 0 5px; align-self: flex-start; }
+.tile.note.when-overdue .cal-page { box-shadow: 0 0 0 2px #b91d47; }
+.tile.note.when-done .note-when, .tile.note.when-done .note-text { opacity: .55; }
+.tile.note.when-done .note-when-day { text-decoration: line-through; }
+.tile.note.size-small.when-overdue .cal-page { box-shadow: 0 0 0 2px #b91d47; }
+.tile.note.size-small.when-now .cal-page { animation: note-ring 1.6s ease-in-out infinite; }
+/* while typing: a time found in the text, one click to add */
+.note-suggest { position: absolute; left: 8px; right: 8px; bottom: 6px; display: flex; z-index: 2; }
+.note-suggest:empty { display: none; }
+.tile.note.editing.suggesting .note-label { visibility: hidden; }
+.tile.note.editing.suggesting .note-input { bottom: 38px; }
+.note-suggest-btn {
+  display: flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 4px 9px;
+  font: inherit; font-size: 12px; font-weight: 600;
+  color: #fff; background: rgba(0, 0, 0, .72);
+  border: 0; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.note-suggest-btn:hover { background: #000; }
+.note-suggest-clock { flex: none; display: inline-grid; width: 14px; height: 14px; }
+.note-suggest-clock svg { width: 100%; height: 100%; }
+@media (prefers-reduced-motion: reduce) { .tile.note.when-now, .tile.note.size-small.when-now .cal-page { animation: none; } }
+/* the tile editor's time field */
+.when-row { gap: 10px; align-items: center; }
+.when-input { width: auto; flex: 1 1 200px; color-scheme: dark; }
+.small-note { font-size: 12px; margin: 6px 0 0; }
+
+/* "Coming up": the next notes with a time */
+#upcoming-widget { flex: 0 1 320px; min-width: 250px; }
+.upcoming-list li + li { margin-top: 1px; }
+.up-item {
+  display: grid; grid-template-columns: auto 1fr; align-items: baseline; column-gap: 10px; width: 100%; min-width: 0;
+  padding: 2px 6px; margin-inline-start: -6px;
+  font: inherit; text-align: start; color: inherit; background: none; border: 0; cursor: pointer;
+}
+.up-item:hover, .up-item:focus-visible { background: rgba(255, 255, 255, .12); outline: none; }
+.up-when { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; opacity: .85; white-space: nowrap; }
+.up-title { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.folder-preview .mini .cal-page { width: 62%; height: 68%; min-width: 0; min-height: 0; grid-template-rows: 30% 1fr; }
+.folder-preview .mini .cal-month { font-size: 7px; line-height: 1.3; }
+.folder-preview .mini .cal-day { font-size: 12px; line-height: 1.5; }
+.mini-glyph.on-light { color: #1d1d1d; }
+.up-badge { padding: 0 5px; font-size: 10px; line-height: 15px; text-transform: uppercase; letter-spacing: .04em; color: #1d1d1d; background: #fff; }
+.up-overdue .up-badge { color: #fff; background: #b91d47; text-transform: none; letter-spacing: 0; }
+.up-now .up-when { opacity: 1; }
+.up-soon .up-when { opacity: 1; }
+.note-repeat { opacity: .8; }
+/* a note you went to from "Coming up" blinks twice */
+.tile.blink { animation: tile-blink .5s ease-in-out 2; }
+@keyframes tile-blink { 50% { box-shadow: inset 0 0 0 5px #fff; transform: scale(1.04); } }
+/* importing calendar events */
+.cal-list { list-style: none; margin: 10px 0; padding: 0; max-height: 44vh; overflow: auto; }
+.cal-item { display: grid; grid-template-columns: auto 200px 1fr auto; align-items: center; gap: 10px; padding: 5px 4px; cursor: pointer; }
+.cal-item:hover { background: rgba(255, 255, 255, .08); }
+.cal-item-when { font-size: 13px; opacity: .8; white-space: nowrap; }
+.cal-item-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cal-item-tag { font-size: 11px; padding: 1px 6px; background: rgba(255, 255, 255, .15); white-space: nowrap; }
+#cal-folder-name { max-width: 320px; margin-inline-start: 46px; }
+#cal-folder-name:disabled { opacity: .5; }
+
+/* menu items that are a choice (✓ on the current one) */
+.ctx-item[aria-checked] { padding-inline-start: 34px; position: relative; }
+.ctx-item.on::before { content: '✓'; position: absolute; inset-inline-start: 13px; font-weight: 600; }
+
+/* What's new */
+.wn-band .band-inner { max-width: 820px; }
+.wn-band h2 { margin-bottom: 4px; }
+.wn-list { list-style: none; margin: 18px 0 6px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px 26px; }
+.wn-item { display: flex; gap: 14px; align-items: flex-start; }
+.wn-icon { flex: none; width: 52px; height: 52px; display: grid; place-items: center; color: #fff; }
+.wn-icon svg { width: 28px; height: 28px; }
+.wn-text strong { display: block; font-size: 16px; font-weight: 600; margin: 2px 0 3px; }
+.wn-text p { margin: 0 0 4px; font-size: 14px; line-height: 1.45; opacity: .85; }
+.link-btn { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.link-btn:hover { opacity: .8; }
+.wn-text .link-btn { font-weight: 600; font-size: 14px; }
+#set-past { flex-wrap: wrap; margin-bottom: 6px; }
+
+/* the trash that appears while dragging a tile */
+#trash {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 240px;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 14px 22px;
+  font-size: 15px;
+  color: #fff;
+  background: rgba(20, 20, 20, .82);
+  border: 2px dashed rgba(255, 255, 255, .6);
+  backdrop-filter: blur(8px);
+  transform: translate(-50%, 140%);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform .22s cubic-bezier(.1, .9, .2, 1), opacity .15s, background .12s;
+}
+#trash.show { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
+#trash svg { flex: none; width: 28px; height: 28px; pointer-events: none; }
+#trash span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+#trash.hot { background: #e51400; border: 2px solid #fff; transform: translate(-50%, 0) scale(1.06); }
+
 /* all headlines band */
 .band-spacer { flex: 1; }
 .feed-title { margin: 0 !important; }
@@ -412,7 +651,7 @@ button { font-family: var(--font); }
 }
 #info-bar[data-pos="right"] { justify-content: flex-end; }
 #time { font: 300 76px/.95 var(--font-light); letter-spacing: -.02em; white-space: nowrap; }
-#time .ampm { font-size: 24px; letter-spacing: 0; margin-left: 10px; }
+#time .ampm { font-size: 24px; letter-spacing: 0; margin-inline-start: 10px; }
 #date { margin-top: 6px; font: 300 22px var(--font-light); }
 
 #weather-widget {
@@ -426,7 +665,7 @@ button { font-family: var(--font); }
   text-shadow: inherit;
   background: none;
   border: none;
-  border-left: 1px solid rgba(255, 255, 255, .4);
+  border-inline-start: 1px solid rgba(255, 255, 255, .4);
   cursor: pointer;
   transition: opacity .2s;
 }
@@ -443,19 +682,47 @@ button { font-family: var(--font); }
 #clock-widget, #weather-widget { position: relative; }
 #clock-widget { outline: none; }
 #clock-widget:focus-visible, #weather-widget:focus-visible { outline: 2px solid rgba(255, 255, 255, .7); outline-offset: 6px; }
-.cycle-dots { position: absolute; left: 0; bottom: -18px; display: flex; gap: 7px; }
-#weather-widget .cycle-dots { left: 28px; }
+.cycle-dots { position: absolute; inset-inline-start: 0; bottom: -18px; display: flex; gap: 7px; }
+#weather-widget .cycle-dots { inset-inline-start: 28px; left: auto; }
 .cycle-dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(255, 255, 255, .35); box-shadow: 0 1px 4px rgba(0, 0, 0, .3); cursor: pointer; }
 .cycle-dot.on { background: #fff; }
-#date .clock-place { font-weight: 400; margin-right: 10px; }
-#date .clock-date { opacity: .85; }
+/* another city's time: a small tag floating above the clock, so the bar never grows */
+#clock-tag {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: calc(100% + 6px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 9px;
+  white-space: nowrap;
+  font-size: 12px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  background: rgba(0, 0, 0, .38);
+  border-inline-start: 3px solid #fff;
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+#clock-tag[hidden] { display: none; }
+.clock-tag-name { font-weight: 700; }
+.clock-tag-abbr, .clock-tag-diff { opacity: .8; }
+.clock-tag-diff { text-transform: none; letter-spacing: .02em; }
+/* switching clocks or weather places: the new one slides into place */
+#clock-widget.slide-up #time, #clock-widget.slide-up #date, #clock-widget.slide-up #clock-tag { animation: slide-up .32s cubic-bezier(.1, .9, .2, 1); }
+#clock-widget.slide-down #time, #clock-widget.slide-down #date, #clock-widget.slide-down #clock-tag { animation: slide-down .32s cubic-bezier(.1, .9, .2, 1); }
+#weather-widget.slide-up .w-temp, #weather-widget.slide-up .w-meta { animation: slide-up .32s cubic-bezier(.1, .9, .2, 1); }
+#weather-widget.slide-down .w-temp, #weather-widget.slide-down .w-meta { animation: slide-down .32s cubic-bezier(.1, .9, .2, 1); }
+@keyframes slide-up { from { opacity: 0; transform: translateY(14px); } }
+@keyframes slide-down { from { opacity: 0; transform: translateY(-14px); } }
+@media (prefers-reduced-motion: reduce) { #clock-widget *, #weather-widget * { animation: none !important; } }
 #time, #date, .w-temp, .w-meta { transition: opacity .15s; }
 
 #clock-widget, #weather-widget, #stocks-widget { flex: none; }
 .widget {
   min-width: 0;
   padding: 0 0 4px 28px;
-  border-left: 1px solid rgba(255, 255, 255, .4);
+  border-inline-start: 1px solid rgba(255, 255, 255, .4);
   font-size: 14px;
 }
 #news-widget { flex: 0 1 400px; min-width: 200px; }
@@ -474,7 +741,7 @@ button { font-family: var(--font); }
   line-height: 1.35;
 }
 .news-list a:hover { text-decoration: underline; }
-.news-src { opacity: .7; font-size: 12px; margin-left: 6px; }
+.news-src { opacity: .7; font-size: 12px; margin-inline-start: 6px; }
 .stock-list li { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; line-height: 1.5; }
 .stock-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .stock-price { text-align: right; font-variant-numeric: tabular-nums; }
@@ -573,7 +840,7 @@ select.text { cursor: pointer; }
   border: none;
   cursor: pointer;
 }
-.seg button + button { border-left: 2px solid rgba(255, 255, 255, .85); }
+.seg button + button { border-inline-start: 2px solid rgba(255, 255, 255, .85); }
 .seg button:hover { background: rgba(255, 255, 255, .14); }
 .seg button[aria-pressed="true"] { color: #000; background: #fff; }
 
@@ -722,9 +989,9 @@ input[type="color"] { width: 34px; height: 34px; padding: 0; border: 2px solid r
   padding: 8px;
   background: rgba(0, 0, 0, .28);
 }
-.bm-tree ul { padding-left: 30px; }
+.bm-tree ul { padding-inline-start: 30px; }
 .bm-row { display: flex; align-items: center; }
-.bm-link { padding-left: 30px; }
+.bm-link { padding-inline-start: 30px; }
 .bm-tree label {
   display: flex;
   flex: 1;
@@ -753,7 +1020,7 @@ input[type="color"] { width: 34px; height: 34px; padding: 0; border: 2px solid r
 .bm-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
 .bm-fav, .bm-ficon { flex: none; width: 18px; height: 18px; }
 .bm-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.bm-meta { flex: none; margin-left: auto; padding-left: 14px; font-size: 12px; opacity: .6; white-space: nowrap; }
+.bm-meta { flex: none; margin-inline-start: auto; padding-inline-start: 14px; font-size: 12px; opacity: .6; white-space: nowrap; }
 .bm-empty { padding: 14px; font-size: 14px; opacity: .75; }
 .bm-options { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .bm-options .row { margin: 0; }
@@ -810,7 +1077,7 @@ input[type="color"] { width: 34px; height: 34px; padding: 0; border: 2px solid r
 }
 .game-bar h2 { margin: 0 8px 0 0; font: 300 34px var(--font-light); }
 .game-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.game-status { display: flex; gap: 22px; margin-left: auto; }
+.game-status { display: flex; gap: 22px; margin-inline-start: auto; }
 .gs-item { display: flex; flex-direction: column; align-items: flex-end; }
 .gs-label { font-size: 12px; opacity: .75; }
 .gs-value { font: 300 24px/1.1 var(--font-light); font-variant-numeric: tabular-nums; }
@@ -1196,15 +1463,17 @@ input[type="color"] { width: 34px; height: 34px; padding: 0; border: 2px solid r
   cursor: pointer;
 }
 .city-results button:hover { background: rgba(255, 255, 255, .16); }
-.city-results small { opacity: .7; margin-left: 6px; }
+.city-results small { opacity: .7; margin-inline-start: 6px; }
 .place-list { list-style: none; margin: 4px 0 0; padding: 0; }
-.place-list li { display: flex; align-items: center; gap: 6px; padding: 5px 0 5px 10px; border-left: 2px solid rgba(255, 255, 255, .35); }
+.place-list li { display: flex; align-items: center; gap: 6px; padding-block: 5px; padding-inline: 10px 0; border-inline-start: 2px solid rgba(255, 255, 255, .35); }
 .place-list li + li { margin-top: 4px; }
 .place-name { flex: 1; min-width: 0; font-size: 14px; }
-.place-name small { margin-left: 8px; opacity: .65; }
+.place-name small { margin-inline-start: 8px; opacity: .65; }
 .place-btn { width: 28px; height: 28px; padding: 0; font: inherit; font-size: 16px; color: inherit; background: none; border: 1px solid transparent; cursor: pointer; }
 .place-btn:hover { border-color: rgba(255, 255, 255, .5); }
 .spaced-row { margin-top: 16px; }
+.sync-choice { margin: 8px 0 14px; padding: 12px; background: rgba(255, 255, 255, .08); border-inline-start: 3px solid #fff; }
+.sync-choice p { margin: 0 0 10px; font-size: 14px; line-height: 1.4; }
 
 
 /* ---------- toast ---------- */
@@ -1241,8 +1510,15 @@ body.no-anim *, body.no-anim *::before { animation: none !important; transition:
   #time { font-size: 54px; }
   #date { font-size: 18px; }
   #info-bar { flex-wrap: wrap; gap: 16px; }
-  #weather-widget { padding-left: 16px; }
+  #weather-widget { padding-inline-start: 16px; }
   .w-temp { font-size: 38px; }
   .editor-grid { grid-template-columns: 1fr; gap: 20px; }
   .preview-stage { width: 100%; }
 }
+
+/* right-to-left languages: menus, settings and text flow right to left; the tile grid, folders and game boards
+   keep their layout, so positions and dragging work the same */
+[dir="rtl"] #grid-scroller, [dir="rtl"] #folder-grid, [dir="rtl"] #game-stage, [dir="rtl"] #time, [dir="rtl"] .preview-stage { direction: ltr; }
+[dir="rtl"] .ctx-arrow { transform: scaleX(-1); }
+[dir="rtl"] .group-title, [dir="rtl"] .tile-label, [dir="rtl"] .note-text { unicode-bidi: plaintext; }
+[dir="rtl"] .ctx-item { text-align: right; }

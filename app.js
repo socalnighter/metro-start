@@ -35,6 +35,10 @@ const DEFAULT_SETTINGS = {
   newsTopic: 'top',
   newsFeed: '',
   showStocks: true,
+  pastEvents: 'move', // what happens to one-time events once they're over: 'keep', 'move' (to a Past events folder) or 'delete'
+  alarmSound: true,
+  showUpcoming: true, // "Coming up": the next notes with a time, in the bottom bar
+  upcomingCount: 3,
   stocks: ['^GSPC', '^DJI', '^IXIC'],
   units: 'f',
   location: { mode: 'auto' },
@@ -46,6 +50,8 @@ const DEFAULT_SETTINGS = {
     { tz: 'Asia/Kolkata', name: 'New Delhi' },
   ],
   places: [],
+  groupNames: {}, // { group number: name }
+  lang: 'auto',   // 'auto' follows Chrome's language; or 'en', 'fa'
 };
 
 // ---------------------------------------------------------------- helpers
@@ -243,11 +249,35 @@ function sanitizeTile(t, depth = 0) {
   if (t.type === 'folder') {
     if (depth >= MAX_DEPTH) return null;
     const children = (Array.isArray(t.children) ? t.children : []).map(c => sanitizeTile(c, depth + 1)).filter(Boolean);
-    return { ...base, type: 'folder', title: base.title || 'Folder', children };
+    return { ...base, type: 'folder', title: base.title || 'Folder', children, ...(t.pastEvents ? { pastEvents: true } : {}) };
   }
   if (t.type === 'game') {
     const g = Games.LIST[t.game];
     return g ? { ...base, type: 'game', game: t.game, title: base.title || g.title } : null;
+  }
+  if (t.type === 'note') {
+    const n = { ...base, type: 'note', title: base.title || 'Note', text: String(t.text || '').slice(0, NOTE_MAX) };
+    // an optional time: { at: ms, allDay }, plus whether it's done and when it last reminded you
+    if (t.when && Number.isFinite(t.when.at)) n.when = { at: t.when.at, allDay: !!t.when.allDay };
+    if (n.when && t.done) n.done = true;
+    if (n.when && Number.isFinite(t.reminded)) n.reminded = t.reminded;
+    if (n.when && Number.isFinite(t.remindAt)) n.remindAt = t.remindAt;
+    const r = t.repeat;
+    if (n.when && r && ['daily', 'weekly', 'monthly', 'yearly'].includes(r.freq)) {
+      n.repeat = { freq: r.freq, interval: Math.min(99, Math.max(1, parseInt(r.interval, 10) || 1)) };
+      if (Array.isArray(r.byday)) n.repeat.byday = r.byday.filter(x => /^[+-]?\d{0,2}(SU|MO|TU|WE|TH|FR|SA)$/.test(x)).slice(0, 7);
+      if (Number.isFinite(r.until)) n.repeat.until = r.until;
+      if (Number.isFinite(r.from)) n.repeat.from = r.from;
+      if (Array.isArray(r.skip)) n.repeat.skip = r.skip.filter(Number.isFinite).slice(0, 200);
+    }
+    if (typeof t.icsUid === 'string' && t.icsUid) n.icsUid = t.icsUid.slice(0, 300); // from a calendar file, so importing it again updates this note
+    // the alarm: minutes before the time (0 = at the time), a snooze, and the time it last rang
+    if (n.when && [0, 5, 10, 15, 30, 60, 1440].includes(t.alarm)) n.alarm = t.alarm;
+    if (n.when && Number.isFinite(t.alarmSnooze)) n.alarmSnooze = t.alarmSnooze;
+    if (n.when && Number.isFinite(t.alarmFired)) n.alarmFired = t.alarmFired;
+    if (t.pastMoved) n.pastMoved = true; // moved to Past events once (so it stays wherever you put it after that)
+    if (t.keepPast) n.keepPast = true;
+    return n;
   }
   if (t.type === 'feed') {
     const url = normalizeUrl(t.url);
@@ -266,6 +296,7 @@ function sanitizeTile(t, depth = 0) {
     if (!icon.src) icon.mode = 'favicon';
   }
   if (t.icon && typeof t.icon.siteIcon === 'string' && /^(https?:|data:image\/)/.test(t.icon.siteIcon)) icon.siteIcon = t.icon.siteIcon;
+  if (t.icon && t.icon.localPic) { icon.localPic = true; icon.fill = !!t.icon.fill; } // a synced tile whose picture is on another computer
   return { ...base, type: 'link', url, title: base.title || hostOf(url) || url, icon };
 }
 const sanitizeTiles = list => (Array.isArray(list) ? list : []).map(t => sanitizeTile(t, 0)).filter(Boolean);
@@ -278,6 +309,10 @@ function mergeSettings(s) {
     bg: { ...DEFAULT_SETTINGS.bg, ...(s.bg || {}) },
     location: { ...DEFAULT_SETTINGS.location, ...(s.location || {}) },
     clocks: Array.isArray(s.clocks) ? s.clocks.filter(c => c && validTz(c.tz)).slice(0, MAX_CLOCKS).map(c => ({ tz: c.tz, name: String(c.name || c.tz).slice(0, 60) })) : structuredClone(DEFAULT_SETTINGS.clocks),
+    lang: ['auto', ...Object.keys(I18N.LANGS)].includes(s.lang) ? s.lang : 'auto',
+    upcomingCount: s.upcomingCount === 5 ? 5 : 3,
+    groupNames: Object.fromEntries(Object.entries(s.groupNames && typeof s.groupNames === 'object' ? s.groupNames : {})
+      .filter(([k, v]) => /^\d{1,3}$/.test(k) && typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim().slice(0, 40)])),
     places: Array.isArray(s.places) ? s.places.filter(p => p && Number.isFinite(p.lat) && Number.isFinite(p.lon)).slice(0, MAX_PLACES).map(p => ({ name: String(p.name || '').slice(0, 60), lat: p.lat, lon: p.lon })) : [],
   };
 }
@@ -288,23 +323,88 @@ function validTz(tz) {
   try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; }
 }
 
+let freshInstall = false; // nothing saved yet: a new install (gets a welcome instead of What's new)
 async function load() {
   const stored = await Store.get('tiles', null);
+  freshInstall = stored == null;
   tiles = Array.isArray(stored) ? sanitizeTiles(stored) : defaultTiles();
   settings = mergeSettings(await Store.get('settings', null));
 }
 
+// Chrome hands stored objects back with their keys sorted, so saved data is compared in a key-order-free form
+function stable(v) {
+  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}`;
+  return JSON.stringify(v ?? null);
+}
+// What this page saved recently: when Chrome reports those changes back, they're ours and need no redraw
 const recentSaves = [];
+const recentSettings = [];
 async function saveTiles() {
-  recentSaves.push(JSON.stringify(tiles));
+  recentSaves.push(stable(tiles));
   if (recentSaves.length > 20) recentSaves.shift();
   try { await Store.set('tiles', tiles); } catch (e) { toast('Couldn’t save your tiles: ' + e.message); }
+  if (typeof Sync !== 'undefined') Sync.changed();
 }
 const saveTilesSoon = debounce(saveTiles, 300);
 async function saveSettings() {
+  recentSettings.push(stable(settings));
+  if (recentSettings.length > 20) recentSettings.shift();
   try { await Store.set('settings', settings); } catch (e) { toast('Couldn’t save settings: ' + e.message); }
+  if (typeof Sync !== 'undefined') Sync.changed();
 }
 const saveSettingsSoon = debounce(saveSettings, 400);
+
+// ---- sync across computers: what goes into Chrome sync, and how a copy from another computer is used
+// Pictures you uploaded (tile images, your own wallpaper) are too big for Chrome sync; they stay on the
+// computer they were added on, and other computers keep their own.
+const isData = v => typeof v === 'string' && v.startsWith('data:');
+function syncTiles(list) {
+  return list.map(t => {
+    const c = { ...t };
+    if (c.icon) {
+      c.icon = { ...c.icon };
+      if (isData(c.icon.src)) { delete c.icon.src; c.icon.mode = 'favicon'; c.icon.localPic = true; }
+      if (isData(c.icon.siteIcon)) delete c.icon.siteIcon;
+    }
+    if (c.children) c.children = syncTiles(c.children);
+    return c;
+  });
+}
+function syncPayload() {
+  const s = JSON.parse(JSON.stringify(settings));
+  if (isData(s.bg.image)) s.bg = { ...s.bg, image: '', uploaded: true };
+  return { v: 1, tiles: syncTiles(tiles), settings: s };
+}
+async function useSyncedCopy(data) {
+  if (!data || !Array.isArray(data.tiles)) return;
+  const mine = new Map(everyTile().map(x => [x.tile.id, x.tile]));
+  const restore = list => list.forEach(t => {
+    const local = mine.get(t.id);
+    if (t.icon && t.icon.localPic) {
+      // the picture lives on the computer it was added on; keep this computer's if it has one
+      if (local && local.icon && isData(local.icon.src)) t.icon = { ...local.icon };
+      else delete t.icon.localPic;
+    }
+    if (t.icon && !t.icon.siteIcon && local && local.icon && isData(local.icon.siteIcon)) t.icon.siteIcon = local.icon.siteIcon;
+    if (t.children) restore(t.children);
+  });
+  const next = sanitizeTiles(data.tiles);
+  restore(next);
+  const incoming = data.settings || {};
+  const bg = incoming.bg && incoming.bg.uploaded ? settings.bg : incoming.bg;
+  tiles = next;
+  settings = mergeSettings({ ...incoming, bg });
+  recentSaves.push(stable(tiles));
+  recentSettings.push(stable(settings));
+  await Store.set('tiles', tiles);
+  await Store.set('settings', settings);
+  applySettings();
+  renderGrid();
+  if (openFolderId) renderFolder();
+  syncSettingsUI();
+  toast('Updated from your other computer');
+}
 
 // Finds a tile at any depth: { tile, list it sits in, parent folder (null on Start) }
 function findTile(id, list = tiles, parent = null) {
@@ -485,7 +585,8 @@ function folderPreview(f) {
     wrap.append(h('div', { class: 'mini' + (c.type === 'folder' ? ' mini-folder' : ''), style: { background: c.color } },
       c.type === 'folder' ? h('span', { class: 'mini-glyph', html: FOLDER_GLYPH })
         : c.type === 'game' ? (c.game === '2048' ? h('span', { class: 'mini-2048' }, '2048') : h('span', { class: 'mini-glyph', html: Games.GLYPHS[c.game] || '' }))
-          : tileIcon(c)));
+          : c.type === 'note' ? (c.when ? calPage(c.when.at) : h('span', { class: 'mini-glyph' + (lightColor(c.color) ? ' on-light' : ''), html: NOTE_ICON }))
+            : tileIcon(c)));
   }
   if (!kids.length) wrap.append(h('div', { class: 'folder-empty' }, f.size === 'small' ? '' : 'Empty'));
   return wrap;
@@ -573,7 +674,165 @@ function feedListFace(el, t, items, c, preview) {
   return el;
 }
 
+// Built-in tiles that still have their original English name are shown in the chosen language
+function shownTitle(t) {
+  const builtIn = (t.type === 'game' && Games.LIST[t.game] && t.title === Games.LIST[t.game].title)
+    || (t.type === 'folder' && t.title === 'Games') || (t.type === 'note' && t.title === 'Note');
+  return builtIn ? I18N.t(t.title) : t.title;
+}
+
+// ---- note tiles: a sticky note you type into right on Start
+const NOTE_MAX = 4000;
+const NOTE_COLOR = '#ffc40d';
+// dark text on light tile colors (like the classic yellow sticky note), white on the rest
+function lightColor(hex) {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})/i.exec(hex || '');
+  if (!m) return false;
+  const v = m[1].length === 3 ? m[1].split('').map(c => c + c).join('') : m[1];
+  const [r, g, b] = [0, 2, 4].map(i => parseInt(v.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.45;
+}
+const CLOCK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>';
+const NOTE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4h16v11l-5 5H4z"/><path d="M15 20v-5h5M8 9h8M8 13h5"/></svg>';
+function noteTileEl(t, { draggable = true, preview = false } = {}) {
+  const [cols, rows] = SIZES[t.size] || SIZES.medium;
+  const el = h('div', {
+    class: `tile size-${t.size} note` + (lightColor(t.color) ? ' on-light' : ''),
+    style: { background: t.color, ...(preview ? {} : { gridColumn: `span ${cols}`, gridRow: `span ${rows}` }) },
+    dataset: preview ? {} : { id: t.id },
+    draggable: draggable && !preview ? 'true' : 'false',
+    tabindex: preview ? null : '0',
+    role: preview ? null : 'button',
+    'aria-label': preview ? null : `${t.title}. ${t.text ? t.text.slice(0, 80) : 'Empty note'}. Select to edit`,
+    title: preview ? null : t.title,
+    onkeydown: preview ? null : e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); editNote(t.id); } },
+  });
+  const st = Notes.state(t);
+  if (st) el.classList.add('has-when', `when-${st}`);
+  if (t.size === 'small') {
+    el.append(h('div', { class: 'tile-face' }, t.when ? calPage(t.when.at) : h('span', { class: 'note-icon', html: NOTE_ICON })));
+    return el;
+  }
+  if (t.when) el.append(noteWhen(t, st));
+  el.append(
+    h('div', { class: 'note-text' + (t.text ? '' : ' empty') }, t.text ? noteBody(t.text) : I18N.t('Click to write a note')),
+    h('span', { class: 'note-label' }, h('span', { class: 'note-icon', html: NOTE_ICON }), shownTitle(t)));
+  return el;
+}
+// The note's text with web and email addresses as links
+function noteBody(text) {
+  return Notes.links(text).map(p => (typeof p === 'string' ? p : h('a', { class: 'note-link', href: p.href, title: p.href, draggable: 'false' }, p.text)));
+}
+// A little calendar page: month on top, day number below
+function calPage(at) {
+  const d = new Date(at);
+  return h('span', { class: 'cal-page', 'aria-hidden': 'true' },
+    h('span', { class: 'cal-month' }, d.toLocaleDateString(I18N.locale(), { month: 'short' })),
+    h('span', { class: 'cal-day' }, d.toLocaleDateString(I18N.locale(), { day: 'numeric' })));
+}
+// The time strip at the top of a note: calendar page, "Today · 3:00 PM", and "in 2 h" / "now" / "done"
+function noteWhen(t, st) {
+  const { at, allDay } = t.when;
+  const loc = I18N.locale();
+  const day = Notes.dayLabel(at, loc, I18N.t);
+  const when = allDay ? day : `${day} · ${Notes.timeLabel(at, loc, settings.clock24)}`;
+  const rel = st === 'done' ? 'Done' : st === 'now' ? 'Now' : Notes.relative(at, allDay);
+  return h('div', { class: 'note-when' }, calPage(at),
+    h('span', { class: 'note-when-text' }, h('span', { class: 'note-when-day' }, when),
+      h('span', { class: 'note-when-rel' }, I18N.t(rel),
+        t.repeat ? h('span', { class: 'note-repeat', title: I18N.t(Notes.REPEAT_WORDS[t.repeat.freq]), 'aria-label': I18N.t(Notes.REPEAT_WORDS[t.repeat.freq]) }, ' ↻') : '')));
+}
+// Edit a note in place: the text turns into a box you type in; it saves as you type and when you click away
+function editNote(id) {
+  const f = findTile(id);
+  const el = document.querySelector(`.tile.note[data-id="${CSS.escape(id)}"]`);
+  if (!f || !el || el.classList.contains('editing')) return;
+  if (f.tile.size === 'small') { openEditor({ tile: f.tile }); return; }
+  const t = f.tile;
+  const area = h('textarea', { class: 'note-input', maxlength: String(NOTE_MAX), 'aria-label': `${t.title}: note text`, spellcheck: 'true' });
+  area.value = t.text || '';
+  el.classList.add('editing');
+  el.draggable = false;
+  el.querySelector('.note-text').replaceWith(area);
+  area.focus();
+  area.setSelectionRange(area.value.length, area.value.length);
+  // saves while typing, but only while this box is still open (a later edit mustn't be overwritten by an older one)
+  const saveSoon = debounce(() => {
+    if (!noteEdit || noteEdit.area !== area) return;
+    const f2 = findTile(id);
+    if (f2) { f2.tile.text = area.value.slice(0, NOTE_MAX); saveTiles(); }
+  }, 600);
+  area.addEventListener('input', saveSoon);
+  // a date or time in what you type ("Friday 3pm") is offered as the note's time, one click to add
+  const bar = h('div', { class: 'note-suggest' });
+  el.append(bar);
+  const offer = () => {
+    const f2 = findTile(id);
+    const found = Notes.find(area.value);
+    const cur = f2 && f2.tile.when;
+    if (!found || (cur && cur.at === found.at && cur.allDay === found.allDay)) { bar.replaceChildren(); el.classList.remove('suggesting'); return; }
+    const loc = I18N.locale();
+    const label = `${Notes.dayLabel(found.at, loc, I18N.t)}${found.allDay ? '' : ` · ${Notes.timeLabel(found.at, loc, settings.clock24)}`}`;
+    el.classList.add('suggesting');
+    bar.replaceChildren(h('button', {
+      type: 'button', class: 'note-suggest-btn', title: I18N.t('Add this time to the note'),
+      // keep typing focus in the note
+      onmousedown: e => e.preventDefault(),
+      onclick: e => {
+        e.stopPropagation();
+        const f3 = findTile(id);
+        if (!f3) return;
+        f3.tile.when = { at: found.at, allDay: found.allDay };
+        delete f3.tile.done; delete f3.tile.reminded; delete f3.tile.remindAt;
+        f3.tile.text = area.value.slice(0, NOTE_MAX);
+        saveTiles();
+        bar.replaceChildren();
+        el.classList.remove('suggesting');
+        el.querySelector('.note-when')?.remove();
+        el.prepend(noteWhen(f3.tile, Notes.state(f3.tile)));
+        el.classList.add('has-when');
+        toast(I18N.t('Added the time {x}', { x: label }));
+      },
+    }, h('span', { class: 'note-suggest-clock', html: CLOCK_ICON }), h('span', {}, `${I18N.t('Add time')}: ${label}`)));
+  };
+  const offerSoon = debounce(offer, 250);
+  area.addEventListener('input', offerSoon);
+  offer();
+  area.addEventListener('keydown', e => {
+    e.stopPropagation(); // typing here mustn't start a tile search
+    if (e.key === 'Escape') { e.preventDefault(); area.blur(); }
+  });
+  area.addEventListener('click', e => e.stopPropagation());
+  noteEdit = { id, area };
+  area.addEventListener('blur', () => {
+    const sel = [area.selectionStart, area.selectionEnd];
+    // Start was redrawn while typing (another tab, a news tile updating…): put the box back and keep going
+    setTimeout(() => {
+      if (!noteEdit || noteEdit.area !== area) return;
+      if (!area.isConnected && resumeNote(sel)) return;
+      if (document.activeElement === area) return;
+      noteEdit = null;
+      const f2 = findTile(id);
+      if (f2) { f2.tile.text = area.value.slice(0, NOTE_MAX); commit(); }
+    }, 0);
+  });
+}
+let noteEdit = null;
+function resumeNote(sel) {
+  const { id, area } = noteEdit;
+  const el = document.querySelector(`.tile.note[data-id="${CSS.escape(id)}"]`);
+  const box = el && el.querySelector('.note-text');
+  if (!box) return false;
+  el.classList.add('editing');
+  el.draggable = false;
+  box.replaceWith(area);
+  area.focus({ preventScroll: true });
+  area.setSelectionRange(sel[0], sel[1]);
+  return true;
+}
+
 function tileEl(t, { draggable = true, preview = false } = {}) {
+  if (t.type === 'note') return noteTileEl(t, { draggable, preview });
   if (t.type === 'feed') return feedTileEl(t, { draggable, preview });
   const isFolder = t.type === 'folder';
   const isGame = t.type === 'game';
@@ -604,8 +863,8 @@ function tileEl(t, { draggable = true, preview = false } = {}) {
   else el.append(h('div', { class: 'tile-face' }, tileIcon(t)));
   if (t.size !== 'small') {
     el.append(isFolder
-      ? h('span', { class: 'tile-label' }, h('span', { class: 'label-glyph', html: FOLDER_GLYPH }), h('span', { class: 'label-text' }, t.title))
-      : h('span', { class: 'tile-label' }, t.title));
+      ? h('span', { class: 'tile-label' }, h('span', { class: 'label-glyph', html: FOLDER_GLYPH }), h('span', { class: 'label-text' }, shownTitle(t)))
+      : h('span', { class: 'tile-label' }, shownTitle(t)));
   }
   return el;
 }
@@ -730,12 +989,18 @@ let startRows = 6;
 let lastSpots = new Map(); // where each Start tile is shown right now
 
 function searchResults(q) {
-  return everyTile().map(x => x.tile).filter(t => `${t.title} ${t.url || ''}`.toLowerCase().includes(q));
+  return everyTile().map(x => x.tile).filter(t => `${t.title} ${t.url || ''} ${t.type === 'note' ? t.text : ''}`.toLowerCase().includes(q));
 }
 
 function renderGrid({ animate = false } = {}) {
   requestAnimationFrame(() => updateParallax());
   const q = searchQuery.trim().toLowerCase();
+  if (q && zoomed) { // typing a search brings Start back to full size
+    zoomed = false;
+    document.body.classList.remove('zoomed');
+    grid.style.zoom = '';
+    $('#btn-zoom').setAttribute('aria-pressed', 'false');
+  }
   const list = q ? searchResults(q) : tiles;
   const els = list.map(t => tileEl(t, { draggable: !q }));
   if (q) placeOnStart(els, list, startRows);
@@ -745,7 +1010,8 @@ function renderGrid({ animate = false } = {}) {
     lastSpots = new Map(list.map((t, i) => [t.id, spots[i]]));
     if (changed) saveTilesSoon();
   }
-  grid.replaceChildren(...els);
+  grid.replaceChildren(...els, ...(q ? [] : groupTitles(lastSpots)), ...(q || !zoomed ? [] : groupBlocks(lastSpots)));
+  if (typeof renderUpcoming === 'function' && $('#upcoming-widget')) renderUpcoming();
   const hint = $('#empty-hint');
   hint.hidden = list.length > 0;
   hint.textContent = q
@@ -753,6 +1019,155 @@ function renderGrid({ animate = false } = {}) {
     : 'Your Start screen is empty. Select + to add a tile or import your bookmarks.';
   if (animate && settings.animations) entrance(grid);
 }
+
+// ---- group names: a heading above each group of tiles (Windows 8 style). Click it to name or rename the group.
+function groupTitles(spots) {
+  const groups = [...new Set([...spots.values()].map(sp => sp.group))].sort((a, b) => a - b);
+  return groups.map(g => {
+    const name = settings.groupNames[g] || '';
+    const el = h('div', {
+      class: 'group-title' + (name ? '' : ' unnamed'),
+      style: { gridColumn: `${g * (GROUP_COLS + 1) + 1} / span ${GROUP_COLS}`, gridRow: '1' },
+      dataset: { group: String(g) },
+      tabindex: '0', role: 'button',
+      'aria-label': name ? `Group ${name}. Select to rename` : 'Name this group',
+      title: name ? 'Rename this group' : null,
+      onclick: () => editGroupName(g, el),
+      onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); editGroupName(g, el); } },
+    }, name || 'Name group');
+    return el;
+  });
+}
+function editGroupName(g, el) {
+  if (el.querySelector('input')) return;
+  const before = settings.groupNames[g] || '';
+  const input = h('input', { class: 'group-title-input', type: 'text', value: before, maxlength: '40', placeholder: 'Name group', 'aria-label': 'Group name' });
+  el.classList.add('editing');
+  el.replaceChildren(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = save => {
+    if (done) return;
+    done = true;
+    const v = input.value.trim();
+    if (!save || v === before) { renderGrid(); return; }
+    updateSetting(s => { if (v) s.groupNames[g] = v; else delete s.groupNames[g]; });
+    renderGrid();
+  };
+  input.addEventListener('keydown', e => {
+    e.stopPropagation(); // typing here mustn't start a tile search
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
+// ---- zoomed-out view: Start shrinks so every group fits; click a group to jump to it, drag one to reorder
+let zoomed = false;
+function usedGroups(spots) { return [...new Set([...spots.values()].map(sp => sp.group))].sort((a, b) => a - b); }
+function groupBlocks(spots) {
+  return usedGroups(spots).map(g => h('div', {
+    class: 'group-block',
+    style: { gridColumn: `${g * (GROUP_COLS + 1) + 1} / span ${GROUP_COLS}`, gridRow: `1 / span ${startRows}` },
+    dataset: { group: String(g) },
+    tabindex: '0', role: 'button',
+    'aria-label': `${settings.groupNames[g] || `Group ${usedGroups(spots).indexOf(g) + 1}`}. Select to go there`,
+  }));
+}
+function setZoom(on, focusGroup = null) {
+  if (on === zoomed || searchQuery.trim()) return;
+  zoomed = on;
+  document.body.classList.toggle('zoomed', on);
+  $('#btn-zoom').setAttribute('aria-pressed', String(on));
+  if (on) {
+    grid.style.zoom = '';
+    const fit = (scroller.clientWidth - 40) / grid.scrollWidth;
+    grid.style.zoom = String(Math.max(0.22, Math.min(0.5, fit)));
+  } else grid.style.zoom = '';
+  renderGrid();
+  if (settings.animations) { grid.classList.remove('zoom-in', 'zoom-out'); void grid.offsetWidth; grid.classList.add(on ? 'zoom-out' : 'zoom-in'); }
+  if (on) { scroller.scrollLeft = 0; grid.querySelector('.group-block')?.focus({ preventScroll: true }); }
+  else if (focusGroup != null) {
+    const first = grid.querySelector(`.group-title[data-group="${focusGroup}"]`);
+    if (first) scroller.scrollTo({ left: Math.max(0, first.getBoundingClientRect().left - grid.getBoundingClientRect().left - 40), behavior: settings.animations ? 'smooth' : 'auto' });
+  }
+}
+// Move a whole group to where another one is; groups are renumbered in their new order, names follow them
+function moveGroup(from, to) {
+  if (from === to) return;
+  const order = usedGroups(lastSpots);
+  order.splice(order.indexOf(from), 1);
+  order.splice(order.indexOf(to) + (from < to ? 1 : 0), 0, from);
+  const map = new Map(order.map((g, i) => [g, i]));
+  for (const t of tiles) {
+    const sp = lastSpots.get(t.id);
+    if (sp) t.pos = { g: map.get(sp.group), c: sp.col, r: sp.row };
+  }
+  const names = {};
+  for (const [g, i] of map) if (settings.groupNames[g]) names[i] = settings.groupNames[g];
+  updateSetting(s => { s.groupNames = names; });
+  commit();
+}
+$('#btn-zoom').addEventListener('click', () => setZoom(!zoomed));
+// Ctrl+scroll (or a trackpad pinch) over Start: out to see all groups, in to come back
+scroller.addEventListener('wheel', e => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  if (e.deltaY > 2) setZoom(true);
+  else if (e.deltaY < -2) setZoom(false);
+}, { passive: false, capture: true });
+// In the zoomed-out view: click a group to go there; drag it onto another group to move it there
+let groupDrag = null;
+grid.addEventListener('pointerdown', e => {
+  const b = e.target.closest('.group-block');
+  if (!b || e.button !== 0) return;
+  groupDrag = { from: +b.dataset.group, x: e.clientX, y: e.clientY, moved: false, el: b };
+  b.setPointerCapture(e.pointerId);
+});
+grid.addEventListener('pointermove', e => {
+  if (!groupDrag) return;
+  const dx = e.clientX - groupDrag.x;
+  const dy = e.clientY - groupDrag.y;
+  if (!groupDrag.moved && Math.hypot(dx, dy) < 6) return;
+  groupDrag.moved = true;
+  groupDrag.el.classList.add('lifting');
+  grid.querySelectorAll(`.group-title[data-group="${groupDrag.from}"]`).forEach(x => x.classList.add('lifting'));
+  const z = parseFloat(grid.style.zoom) || 1;
+  groupDrag.el.style.transform = `translate(${dx / z}px, ${dy / z}px)`;
+  groupDrag.el.style.pointerEvents = 'none';
+  const over = document.elementFromPoint(e.clientX, e.clientY);
+  const target = over && over.closest && over.closest('.group-block');
+  grid.querySelectorAll('.group-block.drop-target').forEach(x => x.classList.remove('drop-target'));
+  if (target && target !== groupDrag.el) target.classList.add('drop-target');
+});
+grid.addEventListener('pointerup', e => {
+  if (!groupDrag) return;
+  const d = groupDrag;
+  groupDrag = null;
+  if (!d.moved) { setZoom(false, d.from); return; }
+  d.el.style.pointerEvents = 'none';
+  const over = document.elementFromPoint(e.clientX, e.clientY);
+  const target = over && over.closest && over.closest('.group-block');
+  if (target && target !== d.el) moveGroup(d.from, +target.dataset.group);
+  else renderGrid();
+});
+grid.addEventListener('keydown', e => {
+  const b = e.target.closest && e.target.closest('.group-block');
+  if (!b) return;
+  const blocks = [...grid.querySelectorAll('.group-block')];
+  const i = blocks.indexOf(b);
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setZoom(false, +b.dataset.group); }
+  else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && e.altKey) {
+    // Alt+arrow moves the group
+    e.preventDefault();
+    const j = i + (e.key === 'ArrowRight' ? 1 : -1);
+    if (blocks[j]) { const from = +b.dataset.group; moveGroup(from, +blocks[j].dataset.group); grid.querySelectorAll('.group-block')[j]?.focus(); }
+  } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    e.preventDefault();
+    blocks[i + (e.key === 'ArrowRight' ? 1 : -1)]?.focus();
+  }
+});
 
 function entrance(container) {
   const left = container.getBoundingClientRect().left;
@@ -770,7 +1185,7 @@ function layoutGrid() {
   const root = document.documentElement.style;
   root.setProperty('--unit', unit + 'px');
   root.setProperty('--gap', gap + 'px');
-  const avail = scroller.clientHeight - 40; // grid's vertical padding
+  const avail = scroller.clientHeight - 66; // grid's vertical padding, with room for group names on top
   let rows = Math.floor((avail + gap) / (unit + gap));
   rows = Math.min(MAX_ROWS, Math.max(4, rows - (rows % 2)));
   grid.style.gridTemplateRows = `repeat(${rows}, var(--unit))`;
@@ -814,6 +1229,13 @@ function bindTileEvents(container, getFolderId) {
     const t = f.tile;
     if (t.type === 'folder') { e.preventDefault(); flipThen(el, t, () => openFolder(t.id)); return; }
     if (t.type === 'game') { e.preventDefault(); flipThen(el, t, () => openGame(t.game)); return; }
+    if (t.type === 'note') {
+      e.preventDefault();
+      const link = e.target.closest('a.note-link');
+      if (link) { openUrl(link.getAttribute('href'), e.ctrlKey || e.metaKey || e.shiftKey); return; }
+      editNote(t.id);
+      return;
+    }
     if (t.type === 'feed') {
       const c = Feeds.cached(t.url);
       if (c && c.needsAccess) { e.preventDefault(); allowFeed(t); return; }
@@ -888,6 +1310,7 @@ function bindTileEvents(container, getFolderId) {
     e.dataTransfer.setData('text/plain', el.dataset.id);
     requestAnimationFrame(() => el.classList.add('dragging'));
     hideMenu();
+    showTrash(true);
   });
   container.addEventListener('dragover', e => {
     if (!drag || (container === grid && startDragOK()) || (container === folderGrid && folderDragOK())) return;
@@ -915,12 +1338,54 @@ function bindTileEvents(container, getFolderId) {
   });
 }
 
-// dragend fires on the original element, which may already be re-rendered away, so listen globally
-document.addEventListener('dragend', () => {
+// dragend fires on the original element, which may already be re-rendered away (then it never reaches the page),
+// so a drop anywhere also ends the drag, right after the drop itself is handled
+function endDrag() {
+  showTrash(false);
   document.querySelectorAll('.dragging').forEach(x => x.classList.remove('dragging'));
   folderOverlay.classList.remove('drop-out');
   clearDropMarks();
   drag = null;
+}
+document.addEventListener('dragend', endDrag);
+document.addEventListener('drop', () => setTimeout(endDrag, 0), true);
+
+// ---- the trash: only there while a tile is being dragged; drop a tile on it to delete it (with Undo)
+const trash = $('#trash');
+function showTrash(on) {
+  trash.classList.toggle('show', on);
+  trash.classList.remove('hot');
+  $('#trash-label').textContent = I18N.t('Drop here to delete');
+}
+function overTrash(e) {
+  if (!drag) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.dataTransfer.dropEffect = 'move';
+  clearDropMarks();
+  folderOverlay.classList.remove('drop-out');
+  trash.classList.add('hot');
+  const f = findTile(drag.id);
+  const label = f ? I18N.t('Delete “{x}”', { x: shownTitle(f.tile) }) : I18N.t('Delete');
+  if ($('#trash-label').textContent !== label) $('#trash-label').textContent = label;
+}
+trash.addEventListener('dragenter', overTrash);
+trash.addEventListener('dragover', overTrash);
+trash.addEventListener('dragleave', e => {
+  const r = trash.getBoundingClientRect();
+  if (e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom) return; // still over it
+  trash.classList.remove('hot');
+  $('#trash-label').textContent = I18N.t('Drop here to delete');
+});
+trash.addEventListener('drop', e => {
+  if (!drag) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const id = drag.id;
+  showTrash(false);
+  clearDropMarks();
+  drag = null; // the dragged tile is gone, so its dragend may never arrive
+  deleteTile(id);
 });
 
 function dropMode(el, e) {
@@ -1134,7 +1599,11 @@ function openSub(btn, items, level, focus) {
   ctx.append(panel);
   const pr = btn.closest('.ctx-panel').getBoundingClientRect();
   const br = btn.getBoundingClientRect();
-  placePanel(panel, pr.right - 3, br.top - 7, pr.left + 3);
+  if (document.documentElement.dir === 'rtl') {
+    // right to left: submenus open to the left (or to the right when there's no room)
+    const w = panel.getBoundingClientRect().width;
+    placePanel(panel, pr.left + 3 - w >= 8 ? pr.left + 3 - w : pr.right - 3, br.top - 7, pr.left + 3);
+  } else placePanel(panel, pr.right - 3, br.top - 7, pr.left + 3);
   if (focus) panel.querySelector('.ctx-item')?.focus({ preventScroll: true });
 }
 function buildPanel(items, level) {
@@ -1161,7 +1630,8 @@ function buildPanel(items, level) {
       return b;
     }
     const b = h('button', {
-      type: 'button', role: 'menuitem', class: 'ctx-item' + (it.danger ? ' danger' : ''),
+      type: 'button', role: it.on != null ? 'menuitemradio' : 'menuitem', class: 'ctx-item' + (it.danger ? ' danger' : '') + (it.on ? ' on' : ''),
+      ...(it.on != null ? { 'aria-checked': String(!!it.on) } : {}),
       onclick: () => { hideMenu(); it.action(); },
     }, it.label);
     // pointing at another item closes an open submenu after a short pause (so a diagonal move into the submenu still works)
@@ -1203,6 +1673,8 @@ function addMenu(x, y, parentId = null) {
   showMenu(x, y, [
     { label: 'Add a tile', action: () => openEditor({ type: 'link', parentId }) },
     { label: 'Add a folder', action: () => openEditor({ type: 'folder', parentId }) },
+    { label: 'Add a note', action: () => addNote(parentId) },
+    { label: 'Import calendar events', action: () => importCalendar(parentId) },
     { label: 'Add a news feed', sub: feedMenuItems(parentId) },
     { label: 'Add a game', sub: gameItems(parentId) },
     ...(parentId ? [] : [{ label: 'Import bookmarks…', action: openBookmarkImport }]),
@@ -1256,6 +1728,28 @@ function tileMenu(e, folderId) {
   const items = [];
   if (t.type === 'folder') items.push({ label: 'Open', action: () => openFolder(t.id) });
   else if (t.type === 'game') items.push({ label: 'Play', action: () => openGame(t.game) });
+  else if (t.type === 'note') {
+    items.push({ label: 'Edit note', action: () => editNote(t.id) });
+    items.push({ label: t.when ? 'Change the time…' : 'Add a time…', action: () => openEditor({ tile: t, focus: 'when' }) });
+    if (t.when) {
+      items.push({ label: t.done ? 'Mark as not done' : 'Mark as done', action: () => {
+        if (t.done) delete t.done;
+        else { t.done = true; if (t.repeat && Notes.roll(t)) toast(I18N.t('Next time: {x}', { x: whenText(t.when) })); }
+        commit();
+      } });
+      items.push({ label: 'Add to calendar', sub: [
+        { label: 'Google Calendar', action: () => openUrl(Notes.googleUrl(t), true) },
+        { label: 'Outlook.com', action: () => openUrl(Notes.outlookUrl(t), true) },
+        { label: 'Calendar file (.ics)', action: () => downloadIcs(t) },
+      ] });
+      items.push({ label: 'Alarm', sub: ALARMS.map(([v, label]) => ({ label, on: (t.alarm ?? null) === v, action: () => {
+        if (v == null) delete t.alarm;
+        else { t.alarm = v; delete t.alarmSnooze; delete t.alarmFired; askForAlarms(); }
+        commit();
+      } })) });
+      items.push({ label: 'Remove the time', action: () => { delete t.when; delete t.done; delete t.reminded; delete t.remindAt; delete t.repeat; delete t.alarm; delete t.alarmSnooze; delete t.alarmFired; commit(); } });
+    }
+  }
   else if (t.type === 'feed') {
     const top = feedTop(t);
     if (top) items.push({ label: 'Open top story', action: () => { Feeds.markSeen(t.url); openUrl(top.link, false); } });
@@ -1358,6 +1852,7 @@ const ed = {
   iconField: $('#ed-icon-field'), iconMode: $('#ed-icon-mode'), imageRow: $('#ed-image-row'),
   imageUrl: $('#ed-image-url'), imageUpload: $('#ed-image-upload'), imageFile: $('#ed-image-file'),
   imageFill: $('#ed-image-fill'), preview: $('#ed-preview'), cancel: $('#ed-cancel'), colorCustom: null,
+  whenField: $('#ed-when-field'), when: $('#ed-when'), repeat: $('#ed-repeat'), alarm: $('#ed-alarm'), alarmNote: $('#ed-alarm-note'), whenAllDay: $('#ed-when-allday'), whenClear: $('#ed-when-clear'),
   feedStyleField: $('#ed-feed-style-field'), feedStyle: $('#ed-feed-style'), urlLabel: $('#ed-url-label'), feedPresets: $('#ed-feed-presets'), feedStatus: $('#ed-feed-status'), save: $('#ed-save'),
 };
 let editing = null;
@@ -1388,7 +1883,33 @@ function markSwatch(container, color) {
   container.querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color.toLowerCase() === String(color).toLowerCase())));
 }
 
-function openEditor({ tile = null, type = 'link', parentId = null } = {}) {
+// "2026-12-04T15:00" for a datetime-local box (or "2026-12-04" for a date box), in your own time
+function whenValue(at, allDay) {
+  const d = new Date(at);
+  const p = x => String(x).padStart(2, '0');
+  const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return allDay ? day : `${day}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function setWhenBox(at, allDay) {
+  ed.when.type = allDay ? 'date' : 'datetime-local';
+  ed.whenAllDay.checked = !!allDay;
+  ed.when.value = at == null ? '' : whenValue(at, allDay);
+}
+function readWhenBox() {
+  const v = ed.when.value;
+  if (!v) return null;
+  const [y, mo, d, hr = 0, mi = 0] = v.split(/[-T:]/).map(Number);
+  const at = new Date(y, mo - 1, d, ed.whenAllDay.checked ? 0 : hr, ed.whenAllDay.checked ? 0 : mi).getTime();
+  return Number.isFinite(at) ? { at, allDay: ed.whenAllDay.checked } : null;
+}
+ed.whenAllDay.addEventListener('change', () => {
+  const cur = readWhenBox() || { at: (() => { const d = new Date(); d.setMinutes(0, 0, 0); d.setHours(d.getHours() + 1); return d.getTime(); })() };
+  if (!ed.whenAllDay.checked && !ed.when.value) { setWhenBox(null, false); return; }
+  setWhenBox(cur.at, ed.whenAllDay.checked);
+});
+ed.whenClear.addEventListener('click', () => { ed.when.value = ''; });
+
+function openEditor({ tile = null, type = 'link', parentId = null, focus = null } = {}) {
   hideMenu();
   const draft = tile ? structuredClone(tile) : {
     type, title: '', size: 'medium', color: PALETTE[Math.floor(Math.random() * (PALETTE.length - 1))],
@@ -1400,7 +1921,7 @@ function openEditor({ tile = null, type = 'link', parentId = null } = {}) {
   const found = tile && findTile(tile.id);
   editing = { draft, id: tile ? tile.id : null, parentId: found && found.parent ? found.parent.id : parentId };
 
-  ed.heading.textContent = tile ? (tile.type === 'folder' ? 'Edit folder' : tile.type === 'game' ? 'Edit game tile' : tile.type === 'feed' ? 'Edit news feed' : 'Edit tile') : (type === 'folder' ? 'New folder' : type === 'feed' ? 'Add a news feed' : 'Add a tile');
+  ed.heading.textContent = tile ? (tile.type === 'folder' ? 'Edit folder' : tile.type === 'game' ? 'Edit game tile' : tile.type === 'feed' ? 'Edit news feed' : tile.type === 'note' ? 'Edit note' : 'Edit tile') : (type === 'folder' ? 'New folder' : type === 'feed' ? 'Add a news feed' : 'Add a tile');
   feedStatus('');
   ed.typeField.hidden = !!tile;
   ed.title.value = draft.title || '';
@@ -1410,9 +1931,19 @@ function openEditor({ tile = null, type = 'link', parentId = null } = {}) {
   ed.imageUrl.value = src.startsWith('data:') ? '' : src;
   ed.imageUrl.placeholder = src.startsWith('data:') ? 'Using your uploaded picture' : 'Paste a picture URL, or upload one';
   ed.imageFill.checked = !!draft.icon.fill;
+  if (draft.type === 'note') {
+    // no time yet: offer the next whole hour, or a time found in the note's text
+    const found = !draft.when && Notes.find(draft.text || '');
+    const next = new Date(); next.setMinutes(0, 0, 0); next.setHours(next.getHours() + 1);
+    const w = draft.when || found || null;
+    setWhenBox(w ? w.at : (focus === 'when' ? next.getTime() : null), w ? w.allDay : false);
+    ed.repeat.value = draft.repeat ? draft.repeat.freq : '';
+    ed.alarm.value = draft.alarm == null ? '' : String(draft.alarm);
+    ed.alarmNote.hidden = draft.alarm == null;
+  }
   syncEditor();
   openOverlay(ed.overlay);
-  setTimeout(() => ((draft.type === 'link' || draft.type === 'feed') && !tile ? ed.url : ed.title).focus(), 50);
+  setTimeout(() => (focus === 'when' ? ed.when : (draft.type === 'link' || draft.type === 'feed') && !tile ? ed.url : ed.title).focus(), 50);
 }
 
 function feedStatus(text, action) {
@@ -1443,6 +1974,7 @@ function syncEditor() {
   ed.url.placeholder = d.type === 'feed' ? 'bbc.com, or a feed’s address' : 'youtube.com';
   ed.feedPresets.hidden = d.type !== 'feed' || !!editing.id;
   ed.feedStyleField.hidden = d.type !== 'feed';
+  ed.whenField.hidden = d.type !== 'note';
   setSeg(ed.feedStyle, d.style || 'top');
   setSeg(ed.iconMode, d.icon.mode);
   ed.imageRow.hidden = d.icon.mode !== 'image';
@@ -1511,6 +2043,25 @@ ed.form.addEventListener('submit', e => {
   const d = editing.draft;
   d.title = ed.title.value.trim();
   if (d.type === 'feed') { saveFeedFromEditor(); return; }
+  if (d.type === 'note') {
+    const w = readWhenBox();
+    const was = d.when;
+    if (w) {
+      d.when = w;
+      // a new or moved time starts fresh: not done, not reminded yet
+      const moved = !was || was.at !== w.at || was.allDay !== w.allDay;
+      if (moved) { delete d.done; delete d.reminded; delete d.remindAt; delete d.alarmSnooze; delete d.alarmFired; }
+      const al = ed.alarm.value;
+      if (al === '') delete d.alarm;
+      else if (d.alarm !== Number(al)) { d.alarm = Number(al); delete d.alarmSnooze; delete d.alarmFired; }
+      const freq = ed.repeat.value;
+      if (!freq) delete d.repeat;
+      else if (!d.repeat || d.repeat.freq !== freq || moved) {
+        // a repeat picked here: every day/week/month/year from this time (weekly keeps the weekday)
+        d.repeat = { freq, interval: 1, from: w.at };
+      }
+    } else { delete d.when; delete d.done; delete d.reminded; delete d.remindAt; delete d.repeat; delete d.alarm; delete d.alarmSnooze; delete d.alarmFired; }
+  }
   if (d.type === 'link') {
     d.url = normalizeUrl(ed.url.value);
     if (!d.url || (!hostOf(d.url) && !SPECIAL_SCHEME.test(d.url))) {
@@ -1632,6 +2183,24 @@ function tzAbbr(tz, date = new Date()) {
   try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' }).formatToParts(date).find(p => p.type === 'timeZoneName').value; } catch { return ''; }
 }
 
+// "+13½ h", "−3 h" or "same time": how far another time zone is from yours right now
+function tzOffsetMin(tz, date) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
+    .formatToParts(date).filter(x => x.type !== 'literal').map(x => [x.type, +x.value]));
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute);
+  return Math.round((asUtc - Math.floor(date.getTime() / 60e3) * 60e3) / 60e3);
+}
+function tzDiff(tz, date) {
+  const d = tzOffsetMin(tz, date) + date.getTimezoneOffset();
+  if (!d) return I18N.t('same time');
+  const hrs = Math.floor(Math.abs(d) / 60);
+  const min = Math.abs(d) % 60;
+  const frac = { 0: '', 15: '¼', 30: '½', 45: '¾' }[min] ?? `:${String(min).padStart(2, '0')}`;
+  const num = `${hrs || (frac ? '' : '0')}${frac}`;
+  if (I18N.lang() === 'fa') return `${d > 0 ? '+' : '−'}${num.replace(/\d/g, x => '۰۱۲۳۴۵۶۷۸۹'[x])} ساعت`;
+  return `${d > 0 ? '+' : '−'}${num} h`;
+}
+
 function tickClock(force = false) {
   const now = new Date();
   if (!force && now.getMinutes() === lastMinute) return;
@@ -1640,7 +2209,7 @@ function tickClock(force = false) {
   if (clockIndex >= list.length) clockIndex = 0;
   const c = list[clockIndex];
   const zone = c.tz ? { timeZone: c.tz } : {};
-  const parts = new Intl.DateTimeFormat(undefined, {
+  const parts = new Intl.DateTimeFormat(I18N.locale(), {
     hour: settings.clock24 ? '2-digit' : 'numeric',
     minute: '2-digit',
     hourCycle: settings.clock24 ? 'h23' : 'h12',
@@ -1649,12 +2218,17 @@ function tickClock(force = false) {
   const time = parts.filter(p => p.type !== 'dayPeriod').map(p => p.value).join('').trim();
   const period = (parts.find(p => p.type === 'dayPeriod') || {}).value || '';
   timeEl.replaceChildren(time, period ? h('span', { class: 'ampm' }, period) : '');
-  const date = now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', ...zone });
+  dateEl.textContent = now.toLocaleDateString(I18N.locale(), { weekday: 'long', month: 'long', day: 'numeric', ...zone });
+  // Another city: a small tag floats above the time (it takes no room, so the bottom bar keeps its size)
+  const tag = $('#clock-tag');
   if (c.tz) {
     const abbr = tzAbbr(c.tz, now);
-    const label = abbr && abbr !== c.name ? `${c.name} (${abbr})` : c.name;
-    dateEl.replaceChildren(h('span', { class: 'clock-place' }, label), h('span', { class: 'clock-date' }, date));
-  } else dateEl.textContent = date;
+    tag.replaceChildren(
+      h('span', { class: 'clock-tag-name' }, I18N.t(c.name)),
+      abbr && abbr !== c.name ? h('span', { class: 'clock-tag-abbr' }, abbr) : '',
+      h('span', { class: 'clock-tag-diff' }, tzDiff(c.tz, now)));
+  } else tag.replaceChildren();
+  tag.hidden = !c.tz;
   clockWidget.classList.toggle('remote', !!c.tz);
   clockWidget.title = list.length > 1 ? 'Scroll to see your other clocks' : '';
   cycleDots($('#clock-dots'), list.length, clockIndex, i => { clockIndex = i; tickClock(true); });
@@ -1686,10 +2260,16 @@ function onCycle(el, count, step) {
     if (dir) { e.preventDefault(); step(dir); }
   });
 }
+function slideIn(el, dir) {
+  el.classList.remove('slide-up', 'slide-down');
+  void el.offsetWidth;
+  el.classList.add(dir > 0 ? 'slide-up' : 'slide-down');
+}
 onCycle(clockWidget, () => clockList().length, dir => {
   const n = clockList().length;
   clockIndex = (clockIndex + dir + n) % n;
   tickClock(true);
+  slideIn(clockWidget, dir);
 });
 
 let weatherTimer = null;
@@ -1737,7 +2317,7 @@ async function refreshWeather(force = false) {
 onCycle(weatherWidget, () => placeList().length, dir => {
   const n = placeList().length;
   placeIndex = (placeIndex + dir + n) % n;
-  refreshWeather();
+  refreshWeather().then(() => slideIn(weatherWidget, dir));
 });
 
 weatherWidget.addEventListener('click', () => {
@@ -1758,8 +2338,12 @@ const set = {
   importFile: $('#set-import-file'), reset: $('#set-reset'), bgCustom: null,
 };
 
+let shownGroupNames = '{}';
 function applySettings() {
   const s = settings;
+  // group names changed (here, in another tab or from a backup): redraw the headings
+  const names = JSON.stringify(s.groupNames || {});
+  if (names !== shownGroupNames) { shownGroupNames = names; if (typeof grid !== 'undefined' && grid.childElementCount) renderGrid(); }
   document.documentElement.style.setProperty('--bg', s.bg.color);
   $('#bg').style.backgroundImage = s.bg.image ? `url("${s.bg.image.replace(/["\\]/g, '\\$&')}")` : 'none';
   const credit = $('#bg-credit');
@@ -1801,6 +2385,11 @@ function applyFont(font) {
 
 function syncSettingsUI() {
   renderPlaceSettings();
+  $('#set-upcoming').checked = settings.showUpcoming;
+  $('#set-alarm-sound').checked = settings.alarmSound !== false;
+  setSeg($('#set-past'), settings.pastEvents || 'move');
+  setSeg($('#set-upcoming-count'), String(settings.upcomingCount));
+  $('#set-lang').value = settings.lang;
   const s = settings;
   set.name.value = s.userName;
   set.title.checked = s.showTitle;
@@ -1905,6 +2494,61 @@ const searchCities = debounce(async q => {
 }, 350);
 set.city.addEventListener('input', () => searchCities(set.city.value.trim()));
 
+$('#set-alarm-sound').addEventListener('change', e => { updateSetting(s => { s.alarmSound = e.target.checked; }); if (e.target.checked) chime(); });
+onSeg($('#set-past'), v => { updateSetting(s => { s.pastEvents = v; }); tidyPastEvents(); });
+$('#set-upcoming').addEventListener('change', e => { updateSetting(s => { s.showUpcoming = e.target.checked; }); renderUpcoming(); });
+onSeg($('#set-upcoming-count'), v => { updateSetting(s => { s.upcomingCount = +v; }); renderUpcoming(); });
+
+// ---- language: changing it reloads the page so everything is redrawn in the new language and direction
+$('#set-lang').addEventListener('change', async e => {
+  settings.lang = e.target.value;
+  await saveSettings();
+  location.reload();
+});
+
+// ---- sync across computers
+const syncUI = { toggle: $('#set-sync'), status: $('#sync-status'), choice: $('#sync-choice'), text: $('#sync-choice-text') };
+let syncOnNow = false;
+Store.get('syncOn', false).then(v => { syncOnNow = !!v; syncUI.toggle.checked = syncOnNow; });
+const kb = n => `${Math.max(1, Math.round(n / 1024))} KB`;
+function renderSyncStatus(st = Sync.status()) {
+  const t = syncUI.status;
+  syncUI.toggle.disabled = st.state === 'unavailable';
+  if (st.state === 'unavailable') t.textContent = 'Sync works when Metro Start is installed in Chrome.';
+  else if (!syncOnNow || st.state === 'off') t.textContent = 'Your tiles, folders, notes and settings follow you to every computer where you’re signed in to Chrome. Pictures you upload stay on this computer.';
+  else if (st.state === 'saving') t.textContent = 'Syncing…';
+  else if (st.state === 'full') t.textContent = `Your Start screen is too big to sync: ${kb(st.size)} of 100 KB. Remove some tiles, or turn sync off.`;
+  else if (st.state === 'error') t.textContent = 'Couldn’t sync just now. It will try again shortly.';
+  else t.textContent = st.at ? `Synced ${Date.now() - st.at < 60e3 ? 'just now' : Feeds.ago(st.at) + ' ago'}${st.size ? ` · using ${kb(st.size)} of 100 KB` : ''}.` : 'Sync is on.';
+}
+async function turnSyncOn(choice) {
+  syncUI.choice.hidden = true;
+  syncOnNow = true;
+  syncUI.toggle.checked = true;
+  await Store.set('syncOn', true);
+  await Sync.enable(choice);
+  renderSyncStatus();
+}
+syncUI.toggle.addEventListener('change', async () => {
+  if (!syncUI.toggle.checked) {
+    syncOnNow = false;
+    syncUI.choice.hidden = true;
+    await Store.set('syncOn', false);
+    Sync.disable();
+    renderSyncStatus();
+    return;
+  }
+  // another computer saved a copy already: ask which Start screen both should use
+  const other = await Sync.peek();
+  if (!other) { turnSyncOn('mine'); return; }
+  syncUI.text.textContent = `Another computer already synced its Start screen (${new Date(other.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}). Which one should your computers use?`;
+  syncUI.choice.hidden = false;
+});
+$('#sync-theirs').addEventListener('click', () => turnSyncOn('theirs'));
+$('#sync-mine').addEventListener('click', () => turnSyncOn('mine'));
+$('#sync-cancel').addEventListener('click', () => { syncUI.choice.hidden = true; syncUI.toggle.checked = false; });
+setInterval(() => { if (!document.hidden && syncOnNow) renderSyncStatus(); }, 60e3);
+
 // ---- more clocks and weather places
 const CLOCK_PRESETS = DEFAULT_SETTINGS.clocks;
 function placeRow(label, note, { up, remove }) {
@@ -1916,15 +2560,15 @@ function placeRow(label, note, { up, remove }) {
 function moveUp(list, i) { if (i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]]; }
 function renderPlaceSettings() {
   const clocks = settings.clocks;
-  $('#set-clock-list').replaceChildren(...clocks.map((c, i) => placeRow(c.name,
-    c.tz === LOCAL_TZ ? 'your time zone, so it’s skipped' : tzAbbr(c.tz) !== c.name ? tzAbbr(c.tz) : '', {
+  $('#set-clock-list').replaceChildren(...clocks.map((c, i) => placeRow(I18N.t(c.name),
+    c.tz === LOCAL_TZ ? I18N.t('your time zone, so it’s skipped') : tzAbbr(c.tz) !== c.name ? tzAbbr(c.tz) : '', {
       up: i ? () => updateSetting(s => moveUp(s.clocks, i)) : null,
       remove: () => updateSetting(s => { s.clocks.splice(i, 1); }),
     })));
   const missing = CLOCK_PRESETS.filter(p => !clocks.some(c => c.tz === p.tz));
   $('#set-clock-presets').replaceChildren(...(clocks.length < MAX_CLOCKS ? missing : []).map(p => h('button', {
     type: 'button', class: 'chip', onclick: () => updateSetting(s => { s.clocks.push({ ...p }); }),
-  }, `+ ${p.name}`)));
+  }, `+ ${I18N.t(p.name)}`)));
   $('#set-clock-city').hidden = clocks.length >= MAX_CLOCKS;
   const places = settings.places;
   $('#set-place-list').replaceChildren(...places.map((p, i) => placeRow(p.name, '', {
@@ -2475,6 +3119,333 @@ function allowFeed(t) {
 }
 
 // Add one of the ready-made feeds (from the + menu)
+// A calendar file for Apple Calendar, Outlook and others
+function downloadIcs(t) {
+  const url = URL.createObjectURL(new Blob([Notes.ics(t)], { type: 'text/calendar' }));
+  const name = `${Notes.firstLine(t).replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60) || 'Note'}.ics`;
+  const a = h('a', { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10e3);
+}
+// When a note's time comes (and the page is open), say so once, with Snooze and Done
+// ---- alarms: a Chrome notification from background.js when Chrome allows it, otherwise a reminder here on the page
+const ALARMS = [[null, 'None'], [0, 'At the time'], [5, '5 minutes before'], [10, '10 minutes before'], [15, '15 minutes before'], [30, '30 minutes before'], [60, '1 hour before'], [1440, '1 day before']];
+const ALARM_PERMS = { permissions: ['alarms', 'notifications'] };
+let alarmsOn = false;
+function checkAlarms() {
+  if (!hasChrome || !chrome.permissions) return Promise.resolve(false);
+  return chrome.permissions.contains(ALARM_PERMS).then(ok => (alarmsOn = !!ok), () => false);
+}
+// Called from a click (Chrome only asks during one): asks once for the right to ring alarms
+function askForAlarms() {
+  if (alarmsOn || !hasChrome || !chrome.permissions) return;
+  chrome.permissions.request(ALARM_PERMS).then(ok => {
+    alarmsOn = !!ok;
+    if (!ok) toast(I18N.t('Without notifications, alarms ring only while a new tab is open.'));
+  }, () => {});
+}
+ed.alarm.addEventListener('change', () => {
+  ed.alarmNote.hidden = ed.alarm.value === '';
+  if (ed.alarm.value !== '') askForAlarms();
+});
+// When a note's alarm rings (all-day notes count from 9 AM), or null
+function alarmDue(t) {
+  if (t.alarmSnooze) return t.alarmSnooze;
+  if (t.alarm == null) return t.when.allDay ? null : (t.remindAt || t.when.at); // no alarm: a quiet reminder on the page at the time
+  return (t.when.allDay ? t.when.at + 9 * 3600e3 : t.when.at) - t.alarm * 60e3;
+}
+function chime() {
+  if (settings.alarmSound === false) return;
+  try {
+    const ac = new AudioContext();
+    [[880, 0], [1175, .18], [1568, .36]].forEach(([f, at]) => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.frequency.value = f; o.type = 'sine';
+      g.gain.setValueAtTime(0, ac.currentTime + at);
+      g.gain.linearRampToValueAtTime(.18, ac.currentTime + at + .02);
+      g.gain.exponentialRampToValueAtTime(.001, ac.currentTime + at + .6);
+      o.connect(g).connect(ac.destination);
+      o.start(ac.currentTime + at); o.stop(ac.currentTime + at + .65);
+    });
+    setTimeout(() => ac.close(), 1500);
+  } catch { /* no sound */ }
+}
+function checkNoteTimes() {
+  const now = Date.now();
+  let changed = false;
+  for (const { tile: t } of everyTile()) {
+    if (t.type !== 'note' || !t.when || t.done) continue;
+    if (t.alarm != null && alarmsOn) continue; // Chrome rings it (background.js)
+    const due = alarmDue(t);
+    if (due == null) continue;
+    if (now < due || now - due > 6 * 3600e3 || t.reminded === due) continue;
+    t.reminded = due;
+    changed = true;
+    const line = Notes.firstLine(t);
+    if (t.alarm != null) chime();
+    toast(`⏰ ${line}`, [
+      { label: I18N.t('Snooze 10 min'), run: () => { const f = findTile(t.id); if (f) { if (f.tile.alarm != null || f.tile.alarmSnooze) f.tile.alarmSnooze = Date.now() + 10 * 60e3; else f.tile.remindAt = Date.now() + 10 * 60e3; commit(); } } },
+      { label: I18N.t('Done'), run: () => { const f = findTile(t.id); if (f) { f.tile.done = true; delete f.tile.alarmSnooze; Notes.roll(f.tile); commit(); } } },
+    ], 60e3);
+  }
+  if (changed) saveTiles();
+}
+// Redraw notes with a time once a minute, so "in 25 min" counts down and "now" / "overdue" show up
+let noteMinute = -1;
+// ---- What's new: shown once on each computer after an update that has news (versions you skipped are merged),
+// and a short welcome on a new install. Personalize has a link to see it again.
+const ICONS = {
+  alarm: '<circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.5M5 4.5 3 6.5M19 4.5l2 2"/>',
+  trash: '<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5"/>',
+  past: '<path d="M3 7.5V18a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-8l-2-2.5H4a1 1 0 0 0-1 1z"/><path d="M12 11.5v3l2 1"/>',
+  calendar: '<rect x="3.5" y="5" width="17" height="15" rx="1"/><path d="M3.5 9.5h17M8 3v4M16 3v4M9 14l2 2 4-4"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+  drag: '<rect x="3" y="3" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/><path d="M14 7h3v3M10 17H7v-3"/>',
+  brush: '<path d="M19 3 9 13l2 2L21 5zM9 13c-2 0-4 1.5-4 4 0 1.3-1 2-2 2 1.5 1.5 6 2 7.5-.5.8-1.4.5-3.5-1.5-5.5z"/>',
+  note: '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 12h8M8 16h5"/>',
+};
+const NEWS = [
+  { v: '1.20.0', items: [
+    { icon: 'alarm', color: '#e51400', title: 'Alarms for your notes', text: 'Give a note a time and pick when it rings: at the time, minutes before, or a day before. Chrome shows the alarm with Snooze and Done, even when no new tab is open.', show: () => { const n = upcomingNotes()[0]; if (n) openEditor({ tile: n, focus: 'when' }); else addNote(null); } },
+    { icon: 'trash', color: '#2d89ef', title: 'Drag to delete', text: 'Start dragging any tile and a trash appears at the bottom. Drop the tile on it to delete it. Undo brings it back.', show: () => { showTrash(true); $('#trash-label').textContent = I18N.t('Drag a tile here'); setTimeout(() => { if (!drag) showTrash(false); }, 2500); } },
+    { icon: 'past', color: '#5d5d5d', title: 'Past events tidy themselves up', text: 'Once a one-time event is over, it moves to a Past events folder. Choose Keep, Move or Delete in Personalize.', show: () => { openSettings(); setTimeout(() => $('#set-past').scrollIntoView({ block: 'center', behavior: 'smooth' }), 120); } },
+    { icon: 'calendar', color: '#00a300', title: 'Calendar alarms come along', text: 'Events you import from a calendar file keep their own reminders as alarms.', show: () => importCalendar(null) },
+  ] },
+];
+const WELCOME = [
+  { icon: 'menu', color: '#2d89ef', title: 'Right-click for everything', text: 'Right-click any empty spot (or a tile) to add tiles, folders, notes, news feeds and games.' },
+  { icon: 'drag', color: '#00aba9', title: 'Drag to arrange', text: 'Drag tiles where you like. Hold one over another to make a folder; drop it on the trash to delete it.' },
+  { icon: 'note', color: '#e3a21a', title: 'Notes with times and alarms', text: 'Type “Dentist Friday 3pm” in a note and Metro Start offers to set the time and an alarm.', show: () => addNote(null) },
+  { icon: 'brush', color: '#603cba', title: 'Make it yours', text: 'Wallpapers, colors, clocks, weather and more, in Personalize.', show: openSettings },
+];
+const whatsNew = { overlay: $('#wn-overlay'), list: $('#wn-list'), title: $('#wn-title'), sub: $('#wn-sub') };
+function cmpVersion(a, b) {
+  const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+  return 0;
+}
+function showNews(items, title, sub) {
+  whatsNew.title.textContent = I18N.t(title);
+  whatsNew.sub.textContent = sub || '';
+  whatsNew.sub.hidden = !sub;
+  whatsNew.list.replaceChildren(...items.slice(0, 5).map(it => h('li', { class: 'wn-item' },
+    h('span', { class: 'wn-icon', style: { background: it.color }, html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[it.icon]}</svg>` }),
+    h('div', { class: 'wn-text' },
+      h('strong', {}, I18N.t(it.title)),
+      h('p', {}, I18N.t(it.text)),
+      it.show ? h('button', { type: 'button', class: 'link-btn', onclick: () => { closeNews(); setTimeout(it.show, 150); } }, I18N.t('Show me')) : null))));
+  openOverlay(whatsNew.overlay);
+  setTimeout(() => $('#wn-ok').focus(), 60);
+}
+function closeNews() { closeOverlay(whatsNew.overlay); }
+$('#wn-ok').addEventListener('click', closeNews);
+whatsNew.overlay.addEventListener('click', e => { if (e.target === whatsNew.overlay) closeNews(); });
+function newsSince(seen) {
+  return NEWS.filter(n => cmpVersion(n.v, seen) > 0).sort((a, b) => cmpVersion(b.v, a.v)).flatMap(n => n.items);
+}
+function currentVersion() { try { return chrome.runtime.getManifest().version; } catch { return ''; } } // no version when previewing the page by itself
+async function maybeShowNews(fresh) {
+  const now = currentVersion();
+  if (!/^\d+(\.\d+)*$/.test(now)) return;
+  const seen = await Store.get('seenVersion', null);
+  if (seen && cmpVersion(seen, now) >= 0) return;
+  await Store.set('seenVersion', now); // shown once on this computer, whether or not it's read
+  if (gameSession) return;
+  if (fresh && !seen) { showNews(WELCOME, 'Welcome to Metro Start', I18N.t('A few things to know:')); return; }
+  const items = newsSince(seen || '1.19.0');
+  if (items.length) showNews(items, 'What’s new in Metro Start', I18N.t('Version {x}', { x: now }));
+}
+$('#set-whatsnew').addEventListener('click', () => { closeSettings(); showNews(NEWS[0].items, 'What’s new in Metro Start', I18N.t('Version {x}', { x: NEWS[0].v })); });
+
+// ---- past events: one-time events that are over move into a "Past events" folder (or are deleted), per Personalize.
+// Over means: marked done and its time has passed, or an imported calendar event more than a day ago.
+// Notes without a time, repeating notes, and your own notes that are overdue but not done are never touched.
+const DAY = 864e5;
+function isPastEvent(t, now = Date.now()) {
+  if (t.type !== 'note' || !t.when || t.repeat || t.keepPast || t.pastMoved) return false; // moved once: wherever you put it after that, it stays
+  const end = t.when.allDay ? Notes.startOfDay(t.when.at) + DAY : t.when.at;
+  if (t.done) return now > end;
+  return !!t.icsUid && now > end + DAY;
+}
+function pastFolder(create) {
+  let f = tiles.find(t => t.type === 'folder' && t.pastEvents);
+  if (!f && create) {
+    f = { id: uid(), type: 'folder', title: I18N.t('Past events'), color: '#5d5d5d', size: 'medium', children: [], pastEvents: true };
+    tiles.push(f);
+  }
+  return f;
+}
+function tidyPastEvents() {
+  const mode = settings.pastEvents || 'move';
+  if (mode === 'keep' || editing || noteEdit || drag) return false;
+  const home = pastFolder(false);
+  const over = everyTile().filter(x => isPastEvent(x.tile) && !(home && isInside(home, x.tile.id)) && !(openFolderId && x.path.some(p => p.id === openFolderId))); // not out from under an open folder
+  if (!over.length) return false;
+  const snapshot = JSON.stringify(tiles);
+  const ids = over.map(x => x.tile.id);
+  for (const id of ids) { const f = findTile(id); f.list.splice(f.list.indexOf(f.tile), 1); }
+  if (mode === 'move') {
+    const folder = pastFolder(true);
+    for (const { tile } of over) { delete tile.pos; delete tile.alarmSnooze; tile.pastMoved = true; folder.children.unshift(tile); }
+  }
+  if (openFolderId && !findTile(openFolderId)) closeFolder();
+  commit();
+  const n = ids.length;
+  const msg = mode === 'move'
+    ? (n === 1 ? I18N.t('Moved a past event to Past events') : I18N.t('Moved {n} past events to Past events', { n }))
+    : (n === 1 ? I18N.t('Deleted a past event') : I18N.t('Deleted {n} past events', { n }));
+  // Undo puts them back and leaves them be from then on
+  toast(msg, { label: I18N.t('Undo'), run: () => {
+    tiles = JSON.parse(snapshot);
+    for (const id of ids) { const f = findTile(id); if (f) f.tile.keepPast = true; }
+    commit();
+  } }, 8000);
+  return true;
+}
+// Repeating notes whose time has passed move on to their next time
+function rollNotes() {
+  let moved = false;
+  for (const { tile: t } of everyTile()) if (t.type === 'note' && t.repeat && Notes.roll(t)) moved = true;
+  return moved;
+}
+setInterval(() => {
+  if (document.hidden) return;
+  checkNoteTimes();
+  const m = new Date().getMinutes();
+  if (m === noteMinute) return;
+  noteMinute = m;
+  renderUpcoming();
+  if (noteEdit) return; // don't redraw under someone who's typing
+  if (tidyPastEvents()) return;
+  if (rollNotes()) { commit(); return; }
+  for (const { tile: t } of everyTile()) {
+    if (t.type !== 'note' || !t.when) continue;
+    for (const el of document.querySelectorAll(`.tile.note[data-id="${CSS.escape(t.id)}"]`)) {
+      const fresh = noteTileEl(t);
+      el.className = fresh.className;
+      el.replaceChildren(...fresh.childNodes);
+    }
+  }
+}, 15e3);
+
+// "Today · 3:00 PM", "Fri, Dec 11", …
+function whenText(w, compact = false) {
+  const loc = I18N.locale();
+  return `${Notes.dayLabel(w.at, loc, I18N.t)}${w.allDay ? '' : `${compact ? ' ' : ' · '}${Notes.timeLabel(w.at, loc, settings.clock24)}`}`;
+}
+
+// ---- importing calendar events (.ics): each event becomes a note with its time
+const cal = {
+  overlay: $('#cal-overlay'), list: $('#cal-list'), sub: $('#cal-sub'), file: $('#cal-file'),
+  upcoming: $('#cal-upcoming'), folder: $('#cal-folder'), folderName: $('#cal-folder-name'), add: $('#cal-add'),
+  items: [], parentId: null, fileName: '',
+};
+function importCalendar(parentId = null) {
+  cal.parentId = parentId;
+  cal.file.value = '';
+  cal.file.click();
+}
+cal.file.addEventListener('change', async () => {
+  const f = cal.file.files && cal.file.files[0];
+  if (!f) return;
+  let parsed;
+  try { parsed = Notes.parseIcs(await f.text()); } catch { parsed = null; }
+  if (!parsed || !parsed.items.length) { toast(I18N.t('That file has no calendar events.')); return; }
+  cal.fileName = f.name.replace(/\.ics$/i, '');
+  const now = Date.now();
+  // when each one happens next (repeats move on to their next time); newest calendars can hold years of history
+  cal.items = parsed.items.map((it, i) => ({ ...it, i, next: Notes.upcomingTime(it, now) }))
+    .sort((a, b) => (a.next ?? Infinity) - (b.next ?? Infinity));
+  cal.folderName.value = parsed.name || cal.fileName || I18N.t('Calendar');
+  cal.upcoming.checked = true;
+  renderCalendarList(true);
+  openOverlay(cal.overlay);
+});
+const isUpcoming = it => it.next == null ? it.kind === 'VJOURNAL' : (it.when.allDay ? Notes.startOfDay(it.next) >= Notes.startOfDay(Date.now()) : it.next >= Date.now() - 60 * 60e3);
+function renderCalendarList(selectAll = false) {
+  const shown = cal.items.filter(it => !cal.upcoming.checked || isUpcoming(it));
+  const known = new Set(everyTile().map(x => x.tile.icsUid).filter(Boolean));
+  cal.sub.textContent = I18N.t('{n} events in “{f}”. Pick the ones to add as notes with their times.', { n: shown.length, f: cal.fileName });
+  cal.list.replaceChildren(...shown.slice(0, 500).map(it => {
+    const box = h('input', { type: 'checkbox', dataset: { i: String(it.i) } });
+    box.checked = selectAll ? true : !!it.picked;
+    it.picked = box.checked;
+    box.addEventListener('change', () => { it.picked = box.checked; countCalendar(); });
+    return h('li', {}, h('label', { class: 'cal-item' }, box,
+      h('span', { class: 'cal-item-when' }, it.next != null ? whenText({ at: it.next, allDay: it.when.allDay }) : I18N.t('No date')),
+      h('span', { class: 'cal-item-title' }, it.title, it.repeat ? h('span', { class: 'note-repeat' }, ' ↻') : ''),
+      known.has(it.uid) ? h('span', { class: 'cal-item-tag' }, I18N.t('updates your note')) : ''));
+  }));
+  if (shown.length > 500) cal.list.append(h('li', { class: 'muted' }, I18N.t('Showing the first 500.')));
+  cal.items.forEach(it => { if (!shown.includes(it)) it.picked = false; });
+  countCalendar();
+}
+function countCalendar() {
+  const n = cal.items.filter(it => it.picked).length;
+  cal.add.textContent = n === 1 ? I18N.t('Add 1 event') : I18N.t('Add {n} events', { n });
+  cal.add.disabled = !n;
+}
+cal.upcoming.addEventListener('change', () => renderCalendarList(true));
+cal.folder.addEventListener('change', () => { cal.folderName.disabled = !cal.folder.checked; });
+$('#cal-all').addEventListener('click', () => renderCalendarList(true));
+$('#cal-none').addEventListener('click', () => { cal.items.forEach(it => { it.picked = false; }); renderCalendarList(false); });
+$('#cal-cancel').addEventListener('click', () => closeOverlay(cal.overlay));
+cal.add.addEventListener('click', () => {
+  const picked = cal.items.filter(it => it.picked);
+  if (!picked.length) return;
+  if (picked.some(it => it.alarm != null && it.next != null)) askForAlarms(); // the events' own alarms come along
+  // the same event imported again (same calendar ID) updates its note instead of adding another
+  const byUid = new Map(everyTile().filter(x => x.tile.type === 'note' && x.tile.icsUid).map(x => [x.tile.icsUid, x.tile]));
+  let target = findFolder(cal.parentId);
+  const fresh = [];
+  let updated = 0;
+  for (const it of picked) {
+    const when = it.next != null ? { at: it.next, allDay: it.when.allDay } : null;
+    const old = it.uid && byUid.get(it.uid);
+    if (old) {
+      old.text = it.text.slice(0, NOTE_MAX);
+      if (when) old.when = when; else delete old.when;
+      if (it.repeat) old.repeat = it.repeat; else delete old.repeat;
+      if (it.done) old.done = true;
+      if (it.alarm != null && when) old.alarm = it.alarm;
+      delete old.reminded; delete old.remindAt; delete old.alarmSnooze; delete old.alarmFired;
+      updated++;
+      continue;
+    }
+    fresh.push({
+      id: uid(), type: 'note', title: 'Note', text: it.text.slice(0, NOTE_MAX), color: NOTE_COLOR, size: 'medium',
+      ...(when ? { when } : {}), ...(it.repeat && when ? { repeat: it.repeat } : {}), ...(it.done && when ? { done: true } : {}),
+      ...(it.uid ? { icsUid: it.uid } : {}), ...(it.alarm != null && when ? { alarm: it.alarm } : {}),
+    });
+  }
+  if (fresh.length) {
+    if (cal.folder.checked) {
+      const name = cal.folderName.value.trim() || I18N.t('Calendar');
+      // add to a folder with that name if there is one here already
+      const list = target ? target.children : tiles;
+      let folder = list.find(x => x.type === 'folder' && x.title === name);
+      if (!folder) { folder = { id: uid(), type: 'folder', title: name, color: '#e51400', size: 'medium', children: [] }; list.push(folder); }
+      target = folder;
+    }
+    (target ? target.children : tiles).push(...fresh);
+  }
+  commit();
+  closeOverlay(cal.overlay);
+  const parts = [];
+  if (fresh.length) parts.push(fresh.length === 1 ? I18N.t('Added 1 event') : I18N.t('Added {n} events', { n: fresh.length }));
+  if (updated) parts.push(updated === 1 ? I18N.t('updated 1') : I18N.t('updated {n}', { n: updated }));
+  toast(parts.join(', '));
+});
+
+function addNote(parentId) {
+  const t = { id: uid(), type: 'note', title: 'Note', text: '', color: NOTE_COLOR, size: 'medium' };
+  const parent = findFolder(parentId);
+  (parent ? parent.children : tiles).push(t);
+  commit();
+  setTimeout(() => editNote(t.id), 60);
+}
 function addPresetFeed(p, parentId) {
   const ask = hasChrome && chrome.permissions ? chrome.permissions.request({ origins: Feeds.originsFor(p.feed) }).catch(() => false) : Promise.resolve(true);
   ask.then(async ok => {
@@ -2514,7 +3485,7 @@ function renderHeadlines() {
   const t = f.tile;
   const c = Feeds.cached(t.url);
   headlines.title.textContent = t.title;
-  headlines.sub.textContent = c && c.at && !c.needsAccess ? `Updated ${Feeds.ago(c.at) === 'now' ? 'just now' : Feeds.ago(c.at) + ' ago'}` : '';
+  headlines.sub.textContent = c && c.at && !c.needsAccess ? `Updated ${Date.now() - c.at < 60e3 ? 'just now' : Feeds.ago(c.at) + ' ago'}` : '';
   const items = (c && c.items) || [];
   if (!items.length) {
     headlines.list.replaceChildren(h('li', { class: 'feed-empty' }, c && c.needsAccess ? 'Metro Start needs your OK to read this feed. ' : (c && c.error) || 'Loading stories…',
@@ -2611,7 +3582,48 @@ function renderWidget(kind) {
   }
   $(kind === 'news' ? '#news-sub' : '#stocks-sub').title = c.error ? `Last update failed: ${c.error}` : `Updated ${new Date(c.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
 }
-function renderWidgets() { renderWidget('news'); renderWidget('stocks'); }
+function renderWidgets() { renderWidget('news'); renderWidget('stocks'); renderUpcoming(); }
+
+// ---- "Coming up": the next few notes with a time, in order; select one to go to its note
+function upcomingNotes() {
+  const now = Date.now();
+  const today = Notes.startOfDay(now);
+  return everyTile().map(x => x.tile).filter(t => t.type === 'note' && t.when && !t.done)
+    .filter(t => (t.when.allDay ? Notes.startOfDay(t.when.at) >= today : t.when.at >= today)) // today's late ones stay on the list, in red
+    .sort((a, b) => a.when.at - b.when.at || (b.when.allDay ? 1 : 0) - (a.when.allDay ? 1 : 0));
+}
+function renderUpcoming() {
+  const el = $('#upcoming-widget');
+  const list = upcomingNotes();
+  el.hidden = !settings.showUpcoming || settings.widgetPos === 'hidden' || !list.length;
+  if (el.hidden) return;
+  const n = settings.upcomingCount;
+  $('#upcoming-sub').textContent = list.length > n ? I18N.t('{n} more', { n: list.length - n }) : '';
+  $('#upcoming-list').replaceChildren(...list.slice(0, n).map(t => {
+    const st = Notes.state(t);
+    return h('li', {}, h('button', {
+      type: 'button', class: `up-item up-${st}`, title: Notes.firstLine(t), onclick: () => revealNote(t.id),
+    },
+    h('span', { class: 'up-when' }, whenText(t.when, true), st === 'now' ? h('span', { class: 'up-badge' }, I18N.t('Now')) : st === 'overdue' ? h('span', { class: 'up-badge' }, I18N.t(Notes.relative(t.when.at, t.when.allDay))) : ''),
+    h('span', { class: 'up-title' }, Notes.firstLine(t), t.repeat ? ' ↻' : '')));
+  }));
+}
+// Show a note: open its folder if it's in one, scroll to it and make it blink
+function revealNote(id) {
+  const f = findTile(id);
+  if (!f) return;
+  const go = () => {
+    const el = document.querySelector(`${f.parent ? '#folder-grid' : '#grid'} .tile[data-id="${CSS.escape(id)}"]`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: settings.animations ? 'smooth' : 'auto', block: 'nearest', inline: 'center' });
+    el.classList.remove('blink');
+    void el.offsetWidth;
+    el.classList.add('blink');
+    el.focus({ preventScroll: true });
+  };
+  if (f.parent) { if (openFolderId !== f.parent.id) openFolder(f.parent.id); setTimeout(go, 350); }
+  else { if (openFolderId) closeFolder(); setTimeout(go, 50); }
+}
 
 const widgetBusy = new Set();
 async function refreshWidget(kind, force = false) {
@@ -2786,8 +3798,11 @@ document.addEventListener('keydown', e => {
       return;
     }
     if (!ctx.hidden) hideMenu();
+    else if (zoomed) setZoom(false);
     else if (!ed.overlay.hidden) closeEditor();
     else if (!headlines.overlay.hidden) closeHeadlines();
+    else if (!cal.overlay.hidden) closeOverlay(cal.overlay);
+    else if (!whatsNew.overlay.hidden) closeNews();
     else if (!bm.overlay.hidden) closeBookmarkImport();
     else if (!wp.overlay.hidden) closeGallery();
     else if (openFolderId) folderBack();
@@ -2799,7 +3814,7 @@ document.addEventListener('keydown', e => {
   if (gameSession) return;
   if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
   if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
-  if (!ed.overlay.hidden || !headlines.overlay.hidden || !bm.overlay.hidden || !wp.overlay.hidden || openFolderId || settingsPanel.classList.contains('open') || !ctx.hidden) return;
+  if (!ed.overlay.hidden || !headlines.overlay.hidden || !cal.overlay.hidden || !whatsNew.overlay.hidden || !bm.overlay.hidden || !wp.overlay.hidden || openFolderId || settingsPanel.classList.contains('open') || !ctx.hidden) return;
   if (e.key === ' ') return;
   searchInput.focus();
 });
@@ -2857,8 +3872,8 @@ setInterval(() => tickClock(), 1000);
 
 // keep several open new-tab pages in sync
 Store.onChange(changes => {
-  if (changes.tiles && JSON.stringify(changes.tiles.newValue) !== JSON.stringify(tiles) &&
-      !recentSaves.includes(JSON.stringify(changes.tiles.newValue))) {
+  if (changes.tiles && changes.tiles.newValue && stable(changes.tiles.newValue) !== stable(tiles) &&
+      !recentSaves.includes(stable(changes.tiles.newValue))) {
     tiles = sanitizeTiles(changes.tiles.newValue);
     renderGrid();
     if (openFolderId) renderFolder();
@@ -2866,7 +3881,8 @@ Store.onChange(changes => {
   if (changes.games && !gameSession && changes.games.newValue) {
     gameData = { saves: changes.games.newValue.saves || {}, stats: changes.games.newValue.stats || {} };
   }
-  if (changes.settings && JSON.stringify(changes.settings.newValue) !== JSON.stringify(settings)) {
+  if (changes.settings && changes.settings.newValue && stable(changes.settings.newValue) !== stable(settings) &&
+      !recentSettings.includes(stable(changes.settings.newValue))) {
     settings = mergeSettings(changes.settings.newValue);
     applySettings();
     refreshWidgets();
@@ -2876,18 +3892,25 @@ Store.onChange(changes => {
 
 // ---------------------------------------------------------------- toast
 let toastTimer = null;
-function toast(msg, action) {
+function toast(msg, action, ms = 5000) {
   const t = $('#toast');
   t.replaceChildren(h('span', {}, msg));
-  if (action) t.append(h('button', { type: 'button', onclick: () => { action.run(); t.classList.remove('show'); } }, action.label));
+  for (const a of [].concat(action || [])) t.append(h('button', { type: 'button', onclick: () => { a.run(); t.classList.remove('show'); } }, a.label));
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 5000);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
 
 // ---------------------------------------------------------------- start
 (async function init() {
   await load();
+  I18N.setLang(I18N.resolve(settings.lang));
+  if (rollNotes()) saveTilesSoon(); // repeating notes whose time passed while Chrome was closed
+  checkAlarms();
+  if (hasChrome && chrome.permissions && chrome.permissions.onAdded) {
+    chrome.permissions.onAdded.addListener(checkAlarms);
+    chrome.permissions.onRemoved.addListener(checkAlarms);
+  }
   await Feeds.loadCache();
   const storedGames = await Store.get('games', null);
   if (storedGames && typeof storedGames === 'object') gameData = { saves: storedGames.saves || {}, stats: storedGames.stats || {} };
@@ -2929,10 +3952,16 @@ function toast(msg, action) {
   if (settings.animations) requestAnimationFrame(() => entrance(grid));
   refreshWeather();
   refreshFeeds();
+  Sync.init({ collect: syncPayload, apply: useSyncedCopy, onStatus: renderSyncStatus }, await Store.get('syncOn', false));
   widgetCache = (await Store.get('widgetCache', null)) || { news: null, stocks: null };
   refreshWidgets();
   setInterval(() => refreshWidgets(), 60e3); // only refetches what's stale
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshWidgets(); });
   if (hasChromeStorage) chrome.storage.local.remove('liveCache').catch(() => {}); // leftover from the live-tiles version
   if (!(await Store.get('tiles', null))) saveTiles();
+  maybeShowNews(freshInstall);
+  // opened from an alarm's notification: show that note
+  const m = /^#note=(.+)$/.exec(location.hash);
+  if (m) { history.replaceState(null, '', location.pathname); setTimeout(() => revealNote(decodeURIComponent(m[1])), 400); }
+  setTimeout(tidyPastEvents, 1500);
 })();
