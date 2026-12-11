@@ -26,15 +26,17 @@ async def alarm_tests(p):
     import json, shutil
     tmp=tempfile.mkdtemp(prefix="metro-start-alarms-"); ext=os.path.join(tmp,"ext")
     shutil.copytree(EXT, ext, ignore=shutil.ignore_patterns('.git','tests','*.zip'))
-    m=json.load(open(os.path.join(ext,"manifest.json"))); m["permissions"]+= ["alarms","notifications"]
+    m=json.load(open(os.path.join(ext,"manifest.json"))); m["permissions"]+= ["alarms","notifications","tabs","tabGroups"]
     json.dump(m, open(os.path.join(ext,"manifest.json"),"w"))
     ctx=await p.chromium.launch_persistent_context(os.path.join(tmp,"profile"), **LAUNCH, headless=True, viewport={"width":1440,"height":860},
         args=["--headless=new",f"--disable-extensions-except={ext}",f"--load-extension={ext}"])
-    await ctx.route("**/*", lambda r: r.abort() if r.request.url.startswith('http') else r.continue_())
+    # web pages are stand-ins (the test has no network)
+    await ctx.route("**/*", lambda r: r.fulfill(status=200, content_type="text/html", body="<title>Page "+r.request.url.rsplit('/',1)[-1]+"</title>") if r.request.url.startswith('http') else r.continue_())
     sw=ctx.service_workers[0] if ctx.service_workers else await ctx.wait_for_event("serviceworker")
     check("alarms: the background script runs", "background.js" in sw.url, sw.url)
     pg=await ctx.new_page(); errs=[]; pg.on("pageerror", lambda e: errs.append(str(e)))
     await pg.goto("chrome://newtab/"); await asyncio.sleep(1.5)
+    await pg.evaluate("closeNews()") # the welcome on this new profile
     check("alarms: the page knows Chrome can ring them", await pg.evaluate("checkAlarms()"))
     await pg.evaluate("""(()=>{const now=Date.now();tiles.push({id:'a1',type:'note',title:'Note',text:'Dentist\\nBring the card',color:'#fff',size:'medium',alarm:10,when:{at:now+2*3600e3,allDay:false}},
       {id:'a2',type:'note',title:'Note',text:'Standup',color:'#fff',size:'medium',alarm:0,repeat:{freq:'daily',interval:1,from:now+3600e3},when:{at:now+3600e3,allDay:false}},
@@ -64,6 +66,20 @@ async def alarm_tests(p):
     await pg.evaluate("(()=>{const t=findTile('a1').tile;t.done=true;commit()})()"); await asyncio.sleep(1.5)
     names=sorted(a[0] for a in await sw.evaluate("chrome.alarms.getAll().then(a=>a.map(x=>[x.name,x.scheduledTime]))"))
     check("alarms: a done note's alarm is cleared", names==["note:a2"], names)
+    # 1.21: save open tabs, with real tabs in two windows
+    other=await ctx.new_page(); await other.goto("https://example.org/one")
+    await other.evaluate("1")
+    sw_tabs=await sw.evaluate("""(async()=>{const w=await chrome.windows.create({url:['https://example.com/two','https://example.com/three']});
+      const t=await chrome.tabs.query({windowId:w.id}); const g=await chrome.tabs.group({tabIds:[t[0].id,t[1].id]}); await chrome.tabGroups.update(g,{title:'Reading',color:'blue'}); return t.length})()""")
+    await asyncio.sleep(1)
+    await pg.bring_to_front(); await pg.evaluate("openTabsImport(null)"); await asyncio.sleep(1)
+    titles=await pg.evaluate("[...document.querySelectorAll('#tabs-tree .bm-title')].map(e=>e.textContent)")
+    check("tabs (real Chrome): windows and the tab group are listed", "Reading" in titles and sum(1 for t in titles if t.startswith("Window") or t=="This window")==2, titles)
+    await pg.check("#tabs-close"); await pg.click("#tabs-save"); await asyncio.sleep(1)
+    f=await pg.evaluate("(()=>{const f=tiles[tiles.length-1];const c=x=>x.children?x.children.reduce((a,k)=>a+c(k),0):1;return [f.title,c(f),JSON.stringify(f).includes('Reading')]})()")
+    check("tabs (real Chrome): saved as a folder of tiles", f[1]==3 and f[2], f)
+    left=await sw.evaluate("chrome.tabs.query({}).then(t=>t.map(x=>x.url).filter(u=>/example\\.(com|org)/.test(u)))")
+    check("tabs (real Chrome): and the saved tabs are closed", left==[], left)
     check("no page errors (alarms)", not errs, errs)
     await ctx.close()
 

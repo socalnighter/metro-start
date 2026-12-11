@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.21.0
+- New: save your open tabs as tiles. + → Save open tabs lists the tabs in every window (this window first), with checkboxes; Chrome's own pages, private windows and pages open twice are left out, and tabs already on Start are marked and unticked. Save puts them in a new folder named after the date (rename it if you like), with a folder for each window and a folder for each Chrome tab group, in the group's name and color. Turn on "Close these tabs after saving" to close the saved tabs too. Undo removes the folder. From inside an open folder, the tabs are saved there.
+- Chrome asks for permission to see your tabs the first time; Metro Start reads them once and gives the permission back right away.
+- What's new now only shows news up to the version you have, and the Personalize link shows the last few versions' news.
+
 ## 1.20.0
 - New: alarms for notes. A note with a time can ring at the time, 5, 10, 15 or 30 minutes before, an hour before or a day before (tile editor → Alarm, or right-click → Alarm). Chrome shows the alarm as a notification with Snooze 10 min and Done, even when no new tab is open, as long as Chrome is running; alarms missed while the computer slept ring when it wakes (up to an hour late). All-day notes ring at 9 AM. Chrome asks once for permission to show notifications; without it, alarms ring on the Start page while one is open. A soft chime plays on the page; Personalize → Notes and events → Alarm sound turns it (and the notification sound) off.
 - New: imported calendar events keep their own reminders as alarms (rounded to the nearest choice). Fixed: an event's reminder text could replace its description when importing.

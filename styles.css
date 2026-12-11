@@ -1022,6 +1022,8 @@ input[type="color"] { width: 34px; height: 34px; padding: 0; border: 2px solid r
 .bm-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .bm-meta { flex: none; margin-inline-start: auto; padding-inline-start: 14px; font-size: 12px; opacity: .6; white-space: nowrap; }
 .bm-empty { padding: 14px; font-size: 14px; opacity: .75; }
+.tabs-swatch { flex: none; width: 14px; height: 14px; margin-inline: 3px; }
+#tabs-name { width: min(420px, 100%); }
 .bm-options { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .bm-options .row { margin: 0; }
 .btn.primary.danger-fill { color: #fff; background: #b91d47; border-color: #b91d47; }

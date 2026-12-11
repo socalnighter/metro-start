@@ -847,6 +847,52 @@ async def main():
         check("saved alarms and Past events survive loading", kept[0].get('alarm')==15 and kept[0].get('alarmSnooze')==5e12 and kept[0].get('pastMoved') and kept[1].get('pastEvents') and 'alarm' not in kept[2], kept)
         check("no page errors (1.20)", not errs3, str(errs3))
 
+        # ---- 1.21: save open tabs
+        TABS_STUB="""window.__removed=[];window.__permRemoved=[];chrome.permissions.remove=async p=>{__permRemoved.push(p);return true};
+          chrome.windows={getCurrent:async()=>({id:1}),getAll:async()=>[
+            {id:2,incognito:false,tabs:[{id:21,url:'https://news.example.org/a',title:'Story A',groupId:-1},{id:22,url:'chrome://settings/',title:'Settings',groupId:-1}]},
+            {id:1,incognito:false,tabs:[{id:11,url:'https://www.wikipedia.org/',title:'Wikipedia',groupId:-1},{id:12,url:'https://docs.example.com/spec',title:'Spec doc',groupId:5},{id:13,url:'https://docs.example.com/plan',title:'Plan',groupId:5},
+              {id:14,url:'https://mail.example.com/',title:'Mail',groupId:-1},{id:15,url:'https://mail.example.com/',title:'Mail again',groupId:-1},{id:16,url:'chrome://newtab/',title:'New Tab',groupId:-1}]},
+            {id:3,incognito:true,tabs:[{id:31,url:'https://secret.example.com/',title:'Secret',groupId:-1}]}]};
+          chrome.tabGroups={query:async()=>[{id:5,title:'Work',color:'green'}]};
+          chrome.tabs={remove:async ids=>{__removed.push(...ids)}};"""
+        pt=await b.new_page(viewport={"width":1440,"height":860}); errst=[]
+        pt.on("pageerror", lambda e: errst.append(str(e)))
+        await pt.add_init_script(INIT+TABS_STUB); await pt.route("**/*", route); await pt.goto(URL); await pt.wait_for_timeout(1200)
+        items=await pt.evaluate("(()=>{addMenu(100,100,null);const r=[...document.querySelectorAll('#ctx .ctx-item')].map(e=>e.textContent);hideMenu();return r})()")
+        check("tabs: Save open tabs in the + menu", "Save open tabs" in items, items)
+        await pt.evaluate("openTabsImport(null)"); await pt.wait_for_timeout(400)
+        check("tabs: asks for the tabs and tab groups permissions", await pt.evaluate("__perm.some(p=>p.permissions&&p.permissions.includes('tabs')&&p.permissions.includes('tabGroups'))"))
+        check("tabs: gives them back right after reading", await pt.evaluate("__permRemoved.some(p=>p.permissions&&p.permissions.includes('tabs'))"))
+        check("tabs: the band opens", await pt.evaluate("!document.querySelector('#tabs-overlay').hidden"))
+        titles=await pt.evaluate("[...document.querySelectorAll('#tabs-tree .bm-title')].map(e=>e.textContent)")
+        check("tabs: this window first, groups kept, Chrome pages, private windows and repeats left out", titles==["This window","Wikipedia","Work","Spec doc","Plan","Mail","Window 1","Story A"], titles)
+        check("tabs: a tab already on Start is unticked and marked", await pt.evaluate("tabsState.selected.has('t11')")==False and "already on Start" in await pt.text_content("#tabs-tree"))
+        check("tabs: folder named after the date", (await pt.input_value("#tabs-name")).startswith("Tabs · "), await pt.input_value("#tabs-name"))
+        check("tabs: close tabs is off by default", not await pt.is_checked("#tabs-close"))
+        check("tabs: button counts the tabs", await pt.text_content("#tabs-save")=="Save 4 tabs", await pt.text_content("#tabs-save"))
+        n0=await pt.evaluate("tiles.length")
+        await pt.click("#tabs-save"); await pt.wait_for_timeout(300)
+        f=await pt.evaluate("(()=>{const f=tiles[tiles.length-1];const s=x=>({t:x.title,type:x.type,c:x.color,k:(x.children||[]).map(s)});return s(f)})()")
+        check("tabs: one folder with a folder per window", await pt.evaluate("tiles.length")==n0+1 and [k['t'] for k in f['k']]==["This window","Window 1"], f)
+        check("tabs: the tab group is a folder with its name and color", f['k'][0]['k'][0]['t']=="Work" and f['k'][0]['k'][0]['c']=="#00a300" and [x['t'] for x in f['k'][0]['k'][0]['k']]==["Spec doc","Plan"], f['k'][0])
+        check("tabs: tiles in tab order", [x['t'] for x in f['k'][0]['k']]==["Work","Mail"] and [x['t'] for x in f['k'][1]['k']]==["Story A"], f)
+        check("tabs: tabs left open unless asked", await pt.evaluate("__removed.length")==0)
+        check("tabs: toast with Undo", "Saved 4 tabs" in await pt.text_content("#toast"), await pt.text_content("#toast"))
+        await pt.click("#toast button >> text=Undo"); await pt.wait_for_timeout(200)
+        check("tabs: Undo removes the folder", await pt.evaluate("tiles.length")==n0)
+        await pt.evaluate("openTabsImport(null)"); await pt.wait_for_timeout(400)
+        await pt.click("#tabs-tree .bm-folder >> nth=-1 >> input"); await pt.wait_for_timeout(100)
+        await pt.fill("#tabs-name","Research"); await pt.check("#tabs-close")
+        await pt.click("#tabs-save"); await pt.wait_for_timeout(300)
+        f=await pt.evaluate("(()=>{const f=tiles[tiles.length-1];return [f.title,f.children.map(c=>c.title)]})()")
+        check("tabs: one window's tabs go straight in the folder, with your name", f==["Research",["Work","Mail"]], f)
+        check("tabs: Close these tabs closes just the saved ones", sorted(await pt.evaluate("__removed"))==[12,13,14], await pt.evaluate("__removed"))
+        await pt.evaluate("tiles.push({id:'fx',type:'folder',title:'Inbox',color:'#2d89ef',size:'medium',children:[]});commit();openTabsImport('fx')"); await pt.wait_for_timeout(400)
+        await pt.click("#tabs-save"); await pt.wait_for_timeout(300)
+        check("tabs: from inside a folder, saved there", await pt.evaluate("findTile('fx').tile.children.length")==1)
+        check("no page errors (save open tabs)", not errst, str(errst))
+
         # ---- 1.20: What's new, once per update, and a welcome on a new install
         async def news_page(seen, tiles_saved, version="1.20.0"):
             pg=await b.new_page(viewport={"width":1440,"height":860}); errs=[]
@@ -877,7 +923,11 @@ async def main():
         check("what's new: nothing new, nothing shown", await pu.evaluate("document.querySelector('#wn-overlay').hidden"))
         pk, errsk = await news_page("1.18.0", True)
         check("what's new: skipped versions merge (no older news, still this one's)", await pk.evaluate("document.querySelectorAll('#wn-list .wn-item').length")==4)
-        check("no page errors (welcome)", not (errsw or errsu or errsk), str(errsw+errsu+errsk))
+        p21, e21 = await news_page("1.20.0", True, "1.21.0")
+        check("what's new 1.21: just this version's news", await p21.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Save your open tabs","Windows and tab groups come along","Close them in one go"])
+        p22, e22 = await news_page("1.19.0", True, "1.21.0")
+        check("what's new: skipped 1.20 is merged in, newest first, at most 5", (await p22.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)"))[:4]==["Save your open tabs","Windows and tab groups come along","Close them in one go","Alarms for your notes"] and await p22.evaluate("document.querySelectorAll('#wn-list .wn-item').length")==5)
+        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22), str(errsw+errsu+errsk+e21+e22))
 
         await b.close()
     print(f"\n{sum(ok for _,ok in results)}/{len(results)} passed")

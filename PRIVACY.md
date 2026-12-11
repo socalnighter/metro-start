@@ -30,6 +30,10 @@ Like any web request, these services can see your IP address. No request include
 
 When you give a note an alarm, Metro Start's background script asks Chrome (`chrome.alarms`) to wake it at that time and shows a Chrome notification (`chrome.notifications`) with the note's first lines. This all happens on your computer; nothing is sent anywhere.
 
+## Open tabs
+
+When you use **Save open tabs**, Metro Start asks Chrome for permission to see your tabs (`tabs`, `tabGroups`), reads the addresses and titles of the tabs in your normal windows once, and gives the permission back right away. The tabs you choose are saved as tiles on your computer like any other tile; nothing is sent anywhere. Private (Incognito) windows are never read.
+
 ## Permissions
 
-The bookmarks, alarms and notifications permissions and site access for imports and widgets are optional. Chrome asks for them only when you use those features (alarms and notifications the first time you set an alarm), and site access for icon fetching is given back as soon as the import finishes. You can review or remove permissions at any time in `chrome://extensions`.
+The bookmarks, tabs, tab groups, alarms and notifications permissions and site access for imports and widgets are optional. Chrome asks for them only when you use those features (alarms and notifications the first time you set an alarm; tabs and tab groups each time you save your open tabs, given back right after), and site access for icon fetching is given back as soon as the import finishes. You can review or remove permissions at any time in `chrome://extensions`.

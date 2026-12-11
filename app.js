@@ -1677,6 +1677,7 @@ function addMenu(x, y, parentId = null) {
     { label: 'Import calendar events', action: () => importCalendar(parentId) },
     { label: 'Add a news feed', sub: feedMenuItems(parentId) },
     { label: 'Add a game', sub: gameItems(parentId) },
+    { label: 'Save open tabs', action: () => openTabsImport(parentId) },
     ...(parentId ? [] : [{ label: 'Import bookmarks…', action: openBookmarkImport }]),
     '-',
     { label: 'Personalize…', action: openSettings },
@@ -3003,6 +3004,160 @@ bm.overlay.addEventListener('click', e => { if (e.target === bm.overlay) closeBo
 
 
 
+// ---------------------------------------------------------------- save open tabs as tiles
+// Chrome asks for the "tabs" permission (and "tabGroups") when this is used; both are given back as soon as
+// the tabs have been read, so Metro Start never keeps access to them.
+const tabsUI = {
+  overlay: $('#tabs-overlay'), tree: $('#tabs-tree'), name: $('#tabs-name'), close: $('#tabs-close'),
+  go: $('#tabs-save'), cancel: $('#tabs-cancel'), all: $('#tabs-all'), none: $('#tabs-none'),
+};
+const TAB_PERMS = ['tabs', 'tabGroups'];
+// Chrome's tab group colors as Metro colors
+const GROUP_COLORS = { grey: '#5d5d5d', blue: '#2d89ef', red: '#e51400', yellow: '#e3a21a', green: '#00a300', pink: '#ff0097', purple: '#603cba', cyan: '#00aba9', orange: '#f09609' };
+const SAVABLE = /^(https?|ftp|file):/i;
+let tabsState = null; // { roots: [{id, title, children}], selected: Set, open: Set, parentId }
+
+async function openTabsImport(parentId = null) {
+  hideMenu();
+  closeSettings();
+  if (!hasChrome || !chrome.permissions || !chrome.windows) {
+    toast(I18N.t('Saving open tabs works once Metro Start is installed as an extension.'));
+    return;
+  }
+  // straight from the click, so Chrome can show its permission prompt
+  let granted = false;
+  try { granted = await chrome.permissions.request({ permissions: TAB_PERMS }); } catch {
+    try { granted = await chrome.permissions.request({ permissions: ['tabs'] }); } catch { granted = false; } // a Chrome without tab groups
+  }
+  if (!granted) { toast(I18N.t('Allow Metro Start to see your open tabs to save them.')); return; }
+  let windows = [], groups = [], here = null;
+  try {
+    windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
+    here = await chrome.windows.getCurrent().catch(() => null);
+    if (chrome.tabGroups) groups = await chrome.tabGroups.query({}).catch(() => []);
+  } finally {
+    chrome.permissions.remove({ permissions: TAB_PERMS }).catch(() => {}); // read once, then given back
+  }
+  const groupById = new Map(groups.map(g => [g.id, g]));
+  const existing = new Set(allLinkKeys());
+  const seen = new Set();
+  const roots = [];
+  const ordered = windows.filter(w => !w.incognito).sort((a, b) => (here && b.id === here.id) - (here && a.id === here.id));
+  let n = 0;
+  for (const w of ordered) {
+    const win = { id: `w${w.id}`, title: here && w.id === here.id ? I18N.t('This window') : I18N.t('Window {n}', { n: ++n }), children: [] };
+    let lastGroup = null;
+    for (const t of w.tabs || []) {
+      if (!t.url || !SAVABLE.test(t.url)) continue;
+      const key = urlKey(t.url);
+      if (seen.has(key)) continue; // the same page open twice becomes one tile
+      seen.add(key);
+      const leaf = { id: `t${t.id}`, tabId: t.id, url: t.url, title: (t.title || '').trim() || prettyName(t.url), onStart: existing.has(key) };
+      const g = t.groupId != null && t.groupId >= 0 ? groupById.get(t.groupId) : null;
+      if (g) {
+        if (!lastGroup || lastGroup.groupId !== g.id) {
+          lastGroup = win.children.find(c => c.groupId === g.id);
+          if (!lastGroup) { lastGroup = { id: `g${g.id}`, groupId: g.id, title: (g.title || '').trim() || I18N.t('Tab group'), color: GROUP_COLORS[g.color] || colorFor(g.title || 'group'), children: [] }; win.children.push(lastGroup); }
+        }
+        lastGroup.children.push(leaf);
+      } else {
+        lastGroup = null;
+        win.children.push(leaf);
+      }
+    }
+    if (win.children.length) roots.push(win);
+  }
+  tabsState = { roots, selected: new Set(), open: new Set(roots.flatMap(r => [r.id, ...r.children.filter(c => c.children).map(c => c.id)])), parentId };
+  for (const l of roots.flatMap(bmLeaves)) if (!l.onStart) tabsState.selected.add(l.id);
+  tabsUI.name.value = I18N.t('Tabs · {d}', { d: new Date().toLocaleDateString(I18N.locale(), { month: 'short', day: 'numeric' }) });
+  tabsUI.close.checked = false;
+  renderTabsTree();
+  openOverlay(tabsUI.overlay);
+  setTimeout(() => tabsUI.go.focus(), 60);
+}
+function closeTabsImport() { closeOverlay(tabsUI.overlay); tabsState = null; }
+
+function renderTabsTree() {
+  const top = tabsUI.tree.scrollTop;
+  const nodes = tabsState.roots.map(tabsNode);
+  tabsUI.tree.replaceChildren(...(nodes.length ? nodes : [h('li', { class: 'bm-empty' }, I18N.t('No open tabs to save.'))]));
+  tabsUI.tree.scrollTop = top;
+  const k = tabsState.selected.size;
+  tabsUI.go.disabled = k === 0;
+  tabsUI.go.textContent = k === 0 ? I18N.t('Save tabs') : k === 1 ? I18N.t('Save 1 tab') : I18N.t('Save {n} tabs', { n: k });
+}
+function tabsNode(n) {
+  const sel = tabsState.selected;
+  if (n.url) {
+    const cb = h('input', { type: 'checkbox' });
+    cb.checked = sel.has(n.id);
+    cb.addEventListener('change', () => { cb.checked ? sel.add(n.id) : sel.delete(n.id); renderTabsTree(); });
+    return h('li', { class: 'bm-link' }, h('label', { title: n.url },
+      cb,
+      h('img', { class: 'bm-fav', src: faviconSrc(n.url), alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: e => { e.target.style.visibility = 'hidden'; } }),
+      h('span', { class: 'bm-title' }, n.title),
+      h('span', { class: 'bm-meta' }, n.onStart ? I18N.t('already on Start') : hostOf(n.url))));
+  }
+  const leaves = bmLeaves(n);
+  const picked = leaves.filter(l => sel.has(l.id)).length;
+  const open = tabsState.open.has(n.id);
+  const cb = h('input', { type: 'checkbox', 'aria-label': I18N.t('Select everything in {x}', { x: n.title }) });
+  cb.checked = picked === leaves.length;
+  cb.indeterminate = picked > 0 && picked < leaves.length;
+  cb.addEventListener('change', () => { for (const l of leaves) cb.checked ? sel.add(l.id) : sel.delete(l.id); renderTabsTree(); });
+  const li = h('li', { class: 'bm-folder' }, h('div', { class: 'bm-row' },
+    h('button', { type: 'button', class: 'bm-toggle', 'aria-expanded': String(open), 'aria-label': open ? 'Collapse folder' : 'Expand folder', html: CHEVRON,
+      onclick: () => { open ? tabsState.open.delete(n.id) : tabsState.open.add(n.id); renderTabsTree(); } }),
+    h('label', {},
+      cb,
+      n.color ? h('span', { class: 'tabs-swatch', style: { background: n.color } }) : h('span', { html: FOLDER_ICON, style: { display: 'grid' } }),
+      h('span', { class: 'bm-title' }, n.title),
+      h('span', { class: 'bm-meta' }, I18N.t('{a} of {b}', { a: picked, b: leaves.length })))));
+  if (open) li.append(h('ul', {}, ...n.children.map(tabsNode)));
+  return li;
+}
+
+function saveOpenTabs() {
+  if (!tabsState || !tabsState.selected.size) return;
+  const { roots, selected, parentId } = tabsState;
+  const title = tabsUI.name.value.trim().slice(0, 80) || I18N.t('Tabs');
+  const closeThem = tabsUI.close.checked;
+  const snapshot = JSON.stringify(tiles);
+  const tileFor = l => {
+    const t = link(l.title.slice(0, 80), l.url, colorFor(hostOf(l.url) || l.url), 'medium');
+    if (nameTooLong(t.title)) t.size = 'wide';
+    return t;
+  };
+  const build = node => node.children.map(c => {
+    if (c.url) return selected.has(c.id) ? tileFor(c) : null;
+    const kids = build(c);
+    return kids.length ? { id: uid(), type: 'folder', title: c.title.slice(0, 80), color: c.color || colorFor(c.title), size: 'medium', children: kids } : null;
+  }).filter(Boolean);
+  const wins = roots.map(w => ({ w, kids: build(w) })).filter(x => x.kids.length);
+  // one window: its tabs go straight into the folder; several: a folder per window inside it
+  const children = wins.length === 1 ? wins[0].kids
+    : wins.map(({ w, kids }) => ({ id: uid(), type: 'folder', title: w.title, color: colorFor(w.title), size: 'medium', children: kids }));
+  const folder = { id: uid(), type: 'folder', title, color: colorFor(title), size: 'medium', children };
+  const parent = parentId ? findTile(parentId) : null;
+  (parent && parent.tile.children ? parent.tile.children : tiles).push(folder);
+  const ids = roots.flatMap(bmLeaves).filter(l => selected.has(l.id)).map(l => l.tabId);
+  const count = ids.length;
+  closeTabsImport();
+  commit();
+  if (!parentId) scroller.scrollTo({ left: scroller.scrollWidth, behavior: 'smooth' });
+  if (closeThem && chrome.tabs) chrome.tabs.remove(ids).catch(() => {}); // no permission needed to close tabs
+  const msg = closeThem
+    ? (count === 1 ? I18N.t('Saved 1 tab to “{x}” and closed it', { x: title }) : I18N.t('Saved {n} tabs to “{x}” and closed them', { n: count, x: title }))
+    : (count === 1 ? I18N.t('Saved 1 tab to “{x}”', { x: title }) : I18N.t('Saved {n} tabs to “{x}”', { n: count, x: title }));
+  toast(msg, { label: I18N.t('Undo'), run: () => { tiles = JSON.parse(snapshot); commit(); } }, 8000);
+}
+tabsUI.all.addEventListener('click', () => { tabsState.roots.flatMap(bmLeaves).forEach(l => tabsState.selected.add(l.id)); renderTabsTree(); });
+tabsUI.none.addEventListener('click', () => { tabsState.selected.clear(); renderTabsTree(); });
+tabsUI.cancel.addEventListener('click', closeTabsImport);
+tabsUI.go.addEventListener('click', saveOpenTabs);
+tabsUI.name.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveOpenTabs(); } });
+tabsUI.overlay.addEventListener('click', e => { if (e.target === tabsUI.overlay) closeTabsImport(); });
+
 // ---------------------------------------------------------------- wallpaper gallery
 const wp = { overlay: $('#wp-overlay'), tabs: $('#wp-tabs'), grid: $('#wp-grid'), note: $('#wp-note'), more: $('#wp-more') };
 let wpCat = Wallpapers.CATEGORIES[0].id;
@@ -3197,6 +3352,9 @@ let noteMinute = -1;
 // ---- What's new: shown once on each computer after an update that has news (versions you skipped are merged),
 // and a short welcome on a new install. Personalize has a link to see it again.
 const ICONS = {
+  groups: '<rect x="3" y="4" width="8" height="7"/><rect x="13" y="4" width="8" height="7"/><rect x="3" y="13" width="18" height="7"/>',
+  closeTabs: '<path d="M3 8V19h18V8zM3 8l1.5-3h6L12 8"/><path d="M10 11.5l4 4M14 11.5l-4 4"/>',
+  tabs: '<path d="M3 8V19h18V8zM3 8l1.5-3h6L12 8M12 8l1.5-3h5L20 8"/><path d="M8 13h8M8 16h5"/>',
   alarm: '<circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.5M5 4.5 3 6.5M19 4.5l2 2"/>',
   trash: '<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5"/>',
   past: '<path d="M3 7.5V18a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-8l-2-2.5H4a1 1 0 0 0-1 1z"/><path d="M12 11.5v3l2 1"/>',
@@ -3207,6 +3365,11 @@ const ICONS = {
   note: '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 12h8M8 16h5"/>',
 };
 const NEWS = [
+  { v: '1.21.0', items: [
+    { icon: 'tabs', color: '#2d89ef', title: 'Save your open tabs', text: 'Select + and then Save open tabs to turn the tabs you have open into tiles, in a new folder named after today’s date. Pick the tabs you want; ones already on Start are left unticked.', show: () => openTabsImport(null) },
+    { icon: 'groups', color: '#00a300', title: 'Windows and tab groups come along', text: 'Each window gets its own folder, and each Chrome tab group becomes a folder with the group’s name and color.' },
+    { icon: 'closeTabs', color: '#e51400', title: 'Close them in one go', text: 'Turn on “Close these tabs after saving” to tidy up your windows. Your tabs wait on Start until you need them again.' },
+  ] },
   { v: '1.20.0', items: [
     { icon: 'alarm', color: '#e51400', title: 'Alarms for your notes', text: 'Give a note a time and pick when it rings: at the time, minutes before, or a day before. Chrome shows the alarm with Snooze and Done, even when no new tab is open.', show: () => { const n = upcomingNotes()[0]; if (n) openEditor({ tile: n, focus: 'when' }); else addNote(null); } },
     { icon: 'trash', color: '#2d89ef', title: 'Drag to delete', text: 'Start dragging any tile and a trash appears at the bottom. Drop the tile on it to delete it. Undo brings it back.', show: () => { showTrash(true); $('#trash-label').textContent = I18N.t('Drag a tile here'); setTimeout(() => { if (!drag) showTrash(false); }, 2500); } },
@@ -3242,8 +3405,8 @@ function showNews(items, title, sub) {
 function closeNews() { closeOverlay(whatsNew.overlay); }
 $('#wn-ok').addEventListener('click', closeNews);
 whatsNew.overlay.addEventListener('click', e => { if (e.target === whatsNew.overlay) closeNews(); });
-function newsSince(seen) {
-  return NEWS.filter(n => cmpVersion(n.v, seen) > 0).sort((a, b) => cmpVersion(b.v, a.v)).flatMap(n => n.items);
+function newsSince(seen, now) {
+  return NEWS.filter(n => cmpVersion(n.v, seen) > 0 && cmpVersion(n.v, now) <= 0).sort((a, b) => cmpVersion(b.v, a.v)).flatMap(n => n.items);
 }
 function currentVersion() { try { return chrome.runtime.getManifest().version; } catch { return ''; } } // no version when previewing the page by itself
 async function maybeShowNews(fresh) {
@@ -3254,10 +3417,11 @@ async function maybeShowNews(fresh) {
   await Store.set('seenVersion', now); // shown once on this computer, whether or not it's read
   if (gameSession) return;
   if (fresh && !seen) { showNews(WELCOME, 'Welcome to Metro Start', I18N.t('A few things to know:')); return; }
-  const items = newsSince(seen || '1.19.0');
+  const items = newsSince(seen || '1.19.0', now);
   if (items.length) showNews(items, 'What’s new in Metro Start', I18N.t('Version {x}', { x: now }));
 }
-$('#set-whatsnew').addEventListener('click', () => { closeSettings(); showNews(NEWS[0].items, 'What’s new in Metro Start', I18N.t('Version {x}', { x: NEWS[0].v })); });
+// the last few versions' news (at most 5 items)
+$('#set-whatsnew').addEventListener('click', () => { closeSettings(); const now = currentVersion() || NEWS[0].v; showNews(newsSince('1.19.0', now), 'What’s new in Metro Start', I18N.t('Version {x}', { x: now })); });
 
 // ---- past events: one-time events that are over move into a "Past events" folder (or are deleted), per Personalize.
 // Over means: marked done and its time has passed, or an imported calendar event more than a day ago.
@@ -3802,6 +3966,7 @@ document.addEventListener('keydown', e => {
     else if (!ed.overlay.hidden) closeEditor();
     else if (!headlines.overlay.hidden) closeHeadlines();
     else if (!cal.overlay.hidden) closeOverlay(cal.overlay);
+    else if (!tabsUI.overlay.hidden) closeTabsImport();
     else if (!whatsNew.overlay.hidden) closeNews();
     else if (!bm.overlay.hidden) closeBookmarkImport();
     else if (!wp.overlay.hidden) closeGallery();
@@ -3814,7 +3979,7 @@ document.addEventListener('keydown', e => {
   if (gameSession) return;
   if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
   if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
-  if (!ed.overlay.hidden || !headlines.overlay.hidden || !cal.overlay.hidden || !whatsNew.overlay.hidden || !bm.overlay.hidden || !wp.overlay.hidden || openFolderId || settingsPanel.classList.contains('open') || !ctx.hidden) return;
+  if (!ed.overlay.hidden || !headlines.overlay.hidden || !cal.overlay.hidden || !whatsNew.overlay.hidden || !tabsUI.overlay.hidden || !bm.overlay.hidden || !wp.overlay.hidden || openFolderId || settingsPanel.classList.contains('open') || !ctx.hidden) return;
   if (e.key === ' ') return;
   searchInput.focus();
 });
