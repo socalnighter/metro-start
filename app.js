@@ -308,6 +308,7 @@ function sanitizeTile(t, depth = 0) {
     if (n.when && [0, 5, 10, 15, 30, 60, 1440].includes(t.alarm)) n.alarm = t.alarm;
     if (n.when && Number.isFinite(t.alarmSnooze)) n.alarmSnooze = t.alarmSnooze;
     if (n.when && Number.isFinite(t.alarmFired)) n.alarmFired = t.alarmFired;
+    if (t.locked) n.locked = true; // locked: clicks tick checklist items and open links, but don't start typing
     if (t.pastMoved) n.pastMoved = true; // moved to Past events once (so it stays wherever you put it after that)
     if (t.keepPast) n.keepPast = true;
     return n;
@@ -730,7 +731,7 @@ const NOTE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 function noteTileEl(t, { draggable = true, preview = false } = {}) {
   const [cols, rows] = SIZES[t.size] || SIZES.medium;
   const el = h('div', {
-    class: `tile size-${t.size} note` + (lightColor(t.color) ? ' on-light' : ''),
+    class: `tile size-${t.size} note` + (lightColor(t.color) ? ' on-light' : '') + (t.locked ? ' locked' : ''),
     style: { background: t.color, ...(preview ? {} : { gridColumn: `span ${cols}`, gridRow: `span ${rows}` }) },
     dataset: preview ? {} : { id: t.id },
     draggable: draggable && !preview ? 'true' : 'false',
@@ -738,7 +739,7 @@ function noteTileEl(t, { draggable = true, preview = false } = {}) {
     role: preview ? null : 'button',
     'aria-label': preview ? null : `${t.title}. ${t.text ? t.text.slice(0, 80) : 'Empty note'}. Select to edit`,
     title: preview ? null : t.title,
-    onkeydown: preview ? null : e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); editNote(t.id); } },
+    onkeydown: preview ? null : e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); if (t.locked) expandNote(t.id); else editNote(t.id); } },
   });
   const st = Notes.state(t);
   if (st) el.classList.add('has-when', `when-${st}`);
@@ -750,13 +751,15 @@ function noteTileEl(t, { draggable = true, preview = false } = {}) {
   const list = t.text ? Notes.checklist(t.text) : { total: 0 };
   el.append(
     h('div', { class: 'note-text md' + (t.text ? '' : ' empty') }, t.text ? noteMarkdown(t.text) : I18N.t('Click to write a note')),
-    h('span', { class: 'note-label' }, h('span', { class: 'note-icon', html: NOTE_ICON }), shownTitle(t)),
+    h('span', { class: 'note-label' }, h('span', { class: 'note-icon', html: t.locked ? LOCK_ICON : NOTE_ICON, title: t.locked ? I18N.t('Locked') : null }), shownTitle(t)),
     list.total ? h('span', { class: 'note-progress' + (list.done === list.total ? ' all' : '') }, I18N.t('{a} of {b} done', { a: list.done, b: list.total })) : '',
-    preview ? '' : h('button', { type: 'button', class: 'note-expand', title: I18N.t('Expand'), 'aria-label': I18N.t('Expand'), html: EXPAND_ICON }));
+    // mousedown keeps the typing box from closing first (that redrew the tile and lost the click)
+    preview ? '' : h('button', { type: 'button', class: 'note-expand', title: I18N.t('Expand'), 'aria-label': I18N.t('Expand'), html: EXPAND_ICON, onmousedown: e => e.preventDefault() }));
   return el;
 }
 
 // ---- Markdown in notes. Built as elements, never as HTML, so nothing typed or pasted into a note can run.
+const LOCK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="1"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
 const EXPAND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>';
 const PIN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg>';
 const DATE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="1"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>';
@@ -856,6 +859,7 @@ function editNote(id) {
   const f = findTile(id);
   const el = document.querySelector(`.tile.note[data-id="${CSS.escape(id)}"]`);
   if (!f || !el || el.classList.contains('editing')) return;
+  if (f.tile.locked) { lockedHint(f.tile); return; }
   if (f.tile.size === 'small') { openEditor({ tile: f.tile }); return; }
   const t = f.tile;
   const area = h('textarea', { class: 'note-input', maxlength: String(NOTE_MAX), 'aria-label': `${t.title}: note text`, spellcheck: 'true' });
@@ -984,6 +988,22 @@ function showMdDemo(help) {
   }, 80);
 }
 
+// ---- locking a note
+function setLocked(t, on) {
+  if (on) t.locked = true; else delete t.locked;
+  commit();
+  toast(on ? I18N.t('Note locked: clicks tick items and open links, but won’t start typing.') : I18N.t('Note unlocked'));
+}
+let lockedHinted = false;
+function lockedHint(t) {
+  if (lockedHinted) return; // once per visit is enough
+  lockedHinted = true;
+  toast(I18N.t('This note is locked.'), [
+    { label: I18N.t('Unlock'), run: () => { const f = findTile(t.id); if (f) setLocked(f.tile, false); } },
+    { label: I18N.t('Expand'), run: () => expandNote(t.id) },
+  ]);
+}
+
 // ---- a note, expanded
 const nx = { overlay: $('#nx-overlay'), text: $('#nx-text'), preview: $('#nx-preview'), help: $('#nx-help'), helpBtn: $('#nx-help-btn'), count: $('#nx-count'), id: null };
 function expandNote(id) {
@@ -1000,6 +1020,7 @@ function expandNote(id) {
   nx.text.value = f.tile.text || '';
   nx.overlay.querySelector('.nx-band').style.setProperty('--note-color', f.tile.color);
   nx.preview.classList.toggle('on-light', lightColor(f.tile.color));
+  nxLockBtn();
   nxPreview();
   openOverlay(nx.overlay);
   setTimeout(() => { nx.text.focus(); nx.text.setSelectionRange(nx.text.value.length, nx.text.value.length); }, 60);
@@ -1021,6 +1042,21 @@ function closeExpanded() {
   closeOverlay(nx.overlay);
   commit();
 }
+function nxLockBtn() {
+  const f = nx.id && findTile(nx.id);
+  const on = !!(f && f.tile.locked);
+  const b = $('#nx-lock');
+  b.setAttribute('aria-pressed', String(on));
+  b.replaceChildren(h('span', { class: 'nx-lock-icon', html: LOCK_ICON }), I18N.t(on ? 'Locked' : 'Lock'));
+  b.title = I18N.t('Locked notes don’t start typing when you click them, so ticking checklist items is easy');
+}
+$('#nx-lock').addEventListener('click', () => {
+  const f = nx.id && findTile(nx.id);
+  if (!f) return;
+  if (f.tile.locked) delete f.tile.locked; else f.tile.locked = true;
+  saveTiles();
+  nxLockBtn();
+});
 nx.text.addEventListener('input', () => { nxPreview(); nxSave(); });
 nx.text.addEventListener('keydown', e => {
   e.stopPropagation();
@@ -1455,11 +1491,12 @@ function bindTileEvents(container, getFolderId) {
     if (t.type === 'game') { e.preventDefault(); flipThen(el, t, () => openGame(t.game)); return; }
     if (t.type === 'note') {
       e.preventDefault();
-      const check = e.target.closest('.md-check');
-      if (check) { e.stopPropagation(); t.text = Notes.toggleCheck(t.text, +check.dataset.line); commit(); return; }
       if (e.target.closest('.note-expand')) { e.stopPropagation(); expandNote(t.id); return; }
       const link = e.target.closest('a.note-link');
       if (link) { openUrl(link.getAttribute('href'), !!link.dataset.newtab || e.ctrlKey || e.metaKey || e.shiftKey); return; }
+      // the box, or anywhere on the item's line when the note is locked
+      const check = e.target.closest('.md-check') || (t.locked && e.target.closest('.md-task') && e.target.closest('.md-task').querySelector('.md-check'));
+      if (check) { e.stopPropagation(); t.text = Notes.toggleCheck(t.text, +check.dataset.line); commit(); return; }
       editNote(t.id);
       return;
     }
@@ -1963,6 +2000,7 @@ function tileMenu(e, folderId) {
   else if (t.type === 'note') {
     items.push({ label: 'Edit note', action: () => editNote(t.id) });
     items.push({ label: 'Expand', action: () => expandNote(t.id) });
+    items.push({ label: t.locked ? 'Unlock note' : 'Lock note', action: () => setLocked(t, !t.locked) });
     items.push({ label: t.when ? 'Change the time…' : 'Add a time…', action: () => openEditor({ tile: t, focus: 'when' }) });
     if (t.when) {
       items.push({ label: t.done ? 'Mark as not done' : 'Mark as done', action: () => {
@@ -2743,7 +2781,7 @@ onSeg($('#set-upcoming-count'), v => { updateSetting(s => { s.upcomingCount = +v
 $('#set-lang').addEventListener('change', async e => {
   settings.lang = e.target.value;
   await saveSettings();
-  location.reload();
+  setTimeout(() => location.reload(), 150); // a moment for the save to land
 });
 
 // ---- sync across computers
@@ -3608,10 +3646,10 @@ const ICONS = {
   note: '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 12h8M8 16h5"/>',
 };
 const NEWS = [
-  { v: '1.22.0', items: [
+  { v: '1.22.1', items: [
     { icon: 'note', color: '#e3a21a', title: 'Format your notes', text: 'Notes understand Markdown: # headings, **bold**, *italic*, lists and links. Start a line with - [ ] for a checklist you can tick right on the tile, with “2 of 5 done” in the corner.', show: () => showMdDemo(true) },
     { icon: 'calendar', color: '#e51400', title: 'Dates and places in notes', text: 'Type [date: Friday 3pm] for a date that turns orange when it’s close and red when it’s overdue, or [place: Costco, Tustin] for a link to the map. A note’s first place goes along when you add it to your calendar.' },
-    { icon: 'expand', color: '#603cba', title: 'More room to write', text: 'New notes start wide, long notes scroll, and the Expand button opens a big editor with buttons for formatting and the finished note beside it.', show: () => showMdDemo(false) },
+    { icon: 'expand', color: '#603cba', title: 'More room to write', text: 'New notes start wide, long notes scroll, and the Expand button opens a big editor with formatting buttons and the finished note beside it. Lock a note and clicking it only ticks items and opens links.', show: () => showMdDemo(false) },
     { icon: 'folderOpen', color: '#2d89ef', title: 'Open a whole folder', text: 'Right-click a folder and choose Open all to open every site in it at once, or Open all in a new window. Handy with Save open tabs.' },
     { icon: 'restore', color: '#00aba9', title: 'Recently closed tabs', text: 'Turn on Recently closed in Personalize to see the tabs you just closed at the bottom of Start. One click brings one back.', show: () => { openSettings(); setTimeout(() => $('#set-closed').scrollIntoView({ block: 'center', behavior: 'smooth' }), 120); } },
     { icon: 'keys', color: '#5d5d5d', title: 'Keyboard shortcuts', text: 'Use the arrow keys to move between tiles and Enter to open one. Hold Alt to see numbers on your first nine tiles, and press Alt+1 to 9 to open them.', show: () => { showKeys(true); setTimeout(() => showKeys(false), 3000); } },

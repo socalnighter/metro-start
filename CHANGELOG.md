@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.22.1
+- Fixed: the Expand button on a note sometimes needed two or three clicks. If you were typing in the note, the first click closed the typing box and redrew the tile, which lost the click. Now one click opens it, with what you typed.
+- New: lock a note (right-click → Lock note, or the Lock button in the expanded note). A locked note shows a padlock; clicking it ticks checklist items (anywhere on the item's line, not just the box) and opens links and places, but never starts typing. To edit it, use Expand or right-click → Unlock note.
+- Changed: a checklist box is easier to hit; clicks just around it count too.
+
 ## 1.22.0
 - New: Markdown in notes. `# headings`, `**bold**`, `*italic*`, `~~struck out~~`, `` `code` ``, `- lists`, `1. numbered lists`, `[links](https://…)`, `> quotes` and `---` lines show formatted on the tile whenever you're not typing. Formatting is built as page elements, never as HTML, so nothing typed or pasted into a note can run. Ctrl+B and Ctrl+I add bold and italic while typing.
 - New: checklists. Start a line with `- [ ]` and tick it right on the tile (it doesn't open the note for typing); the corner shows "2 of 5 done", green when everything is done.

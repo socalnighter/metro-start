@@ -704,7 +704,12 @@ async def main():
         check("Persian: Personalize", "شخصی‌سازی" in await pgf.inner_text('#settings .set-head'))
         await pgf.select_option("#set-lang","en")
         try: await pgf.wait_for_function("document.documentElement.dir==='ltr' && document.querySelector('#start-title').textContent==='Start'", timeout=8000)
-        except Exception: pass
+        except Exception:
+            # on a file:// page the reload can beat localStorage's write (the extension uses chrome.storage); try once more
+            await pgf.evaluate("openSettings()"); await pgf.wait_for_timeout(300)
+            await pgf.select_option("#set-lang","en")
+            try: await pgf.wait_for_function("document.documentElement.dir==='ltr'", timeout=8000)
+            except Exception: pass
         got=await pgf.evaluate("[document.documentElement.dir, document.querySelector('#start-title').textContent, localStorage.getItem('metro:settings').slice(0,60)]")
         check("language: switching to English reloads in English", got[:2]==["ltr","Start"], got)
         check("no page errors (Persian)", not errsf, str(errsf))
@@ -923,6 +928,30 @@ async def main():
         check("expand: Formatting help", await pm.evaluate("!document.querySelector('#nx-help').hidden"))
         await pm.keyboard.press("Escape"); await pm.wait_for_timeout(300)
         check("expand: Esc saves and closes", await pm.evaluate("document.querySelector('#nx-overlay').hidden") and (await pm.evaluate(f"findTile('{nid}').tile.text")).endswith("[place: Home]"))
+        # Expand works with one click, even while typing in the note
+        await pm.click(f".tile[data-id='{nid}'] .note-text"); await pm.wait_for_timeout(250)
+        await pm.keyboard.press("Control+End"); await pm.keyboard.type(" extra")
+        check("expand: the note was open for typing", await pm.evaluate(f"document.querySelector('.tile[data-id=\"{nid}\"]').classList.contains('editing')"))
+        await pm.click(f".tile[data-id='{nid}'] .note-expand"); await pm.wait_for_timeout(350)
+        check("expand: one click while typing opens it, with what was typed", await pm.evaluate("!document.querySelector('#nx-overlay').hidden") and (await pm.input_value("#nx-text")).endswith(" extra"), await pm.input_value("#nx-text"))
+        # lock
+        await pm.click("#nx-lock"); await pm.wait_for_timeout(100)
+        check("lock: from the expanded note", await pm.evaluate(f"findTile('{nid}').tile.locked===true") and await pm.get_attribute("#nx-lock","aria-pressed")=="true")
+        await pm.keyboard.press("Escape"); await pm.wait_for_timeout(300)
+        L=f".tile[data-id='{nid}']"
+        check("lock: the tile shows a lock", await pm.evaluate(f"document.querySelector(\"{L}\").classList.contains('locked')"))
+        await pm.click(L+" .md-task-text", position={"x":6,"y":8}); await pm.wait_for_timeout(250)
+        check("lock: clicking the item's words ticks it", "- [x] Call mom" in await pm.evaluate(f"findTile('{nid}').tile.text"))
+        check("lock: and doesn't start typing", not await pm.evaluate(f"document.querySelector(\"{L}\").classList.contains('editing')"))
+        await pm.click(L+" .md-p >> nth=0"); await pm.wait_for_timeout(250)
+        check("lock: clicking elsewhere doesn't start typing either, and says why", not await pm.evaluate(f"document.querySelector(\"{L}\").classList.contains('editing')") and "locked" in await pm.text_content("#toast"))
+        await pm.click(L, button="right"); await pm.wait_for_timeout(150)
+        await pm.click("#ctx .ctx-item >> text=Unlock note"); await pm.wait_for_timeout(250)
+        check("lock: Unlock from the menu", not await pm.evaluate(f"!!findTile('{nid}').tile.locked"))
+        await pm.click(L+" .md-task-text", position={"x":6,"y":8}); await pm.wait_for_timeout(250)
+        check("unlocked: clicking the words starts typing again", await pm.evaluate(f"document.querySelector(\"{L}\").classList.contains('editing')"))
+        await pm.evaluate("document.activeElement.blur()"); await pm.wait_for_timeout(250)
+        check("lock is kept when Start loads", await pm.evaluate("sanitizeTiles([{id:'q',type:'note',text:'x',locked:true}])[0].locked===true"))
         # recently closed
         check("recently closed: off until turned on", await pm.evaluate("document.querySelector('#closed-widget').hidden"))
         await pm.evaluate("openSettings()"); await pm.wait_for_timeout(250)
@@ -1012,6 +1041,7 @@ async def main():
         check("what's new: title", "What’s new" in await pn.text_content("#wn-title"))
         await pn.click("#wn-ok"); await pn.wait_for_timeout(200)
         check("what's new: Got it closes it", await pn.evaluate("document.querySelector('#wn-overlay').hidden"))
+        await pn.wait_for_timeout(500) # let the file:// page's localStorage write land before reloading (the extension uses chrome.storage)
         await pn.reload(); await pn.wait_for_timeout(1300)
         check("what's new: only once", await pn.evaluate("document.querySelector('#wn-overlay').hidden"))
         await pn.evaluate("openSettings()"); await pn.wait_for_timeout(250)
@@ -1030,7 +1060,7 @@ async def main():
         check("what's new 1.21: just this version's news", await p21.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Save your open tabs","Windows and tab groups come along","Close them in one go"])
         p22, e22 = await news_page("1.19.0", True, "1.21.0")
         check("what's new: skipped 1.20 is merged in, newest first, at most 6", (await p22.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)"))[:4]==["Save your open tabs","Windows and tab groups come along","Close them in one go","Alarms for your notes"] and await p22.evaluate("document.querySelectorAll('#wn-list .wn-item').length")==6)
-        p23, e23 = await news_page("1.21.0", True, "1.22.0")
+        p23, e23 = await news_page("1.21.0", True, "1.22.1")
         check("what's new 1.22: all six new things", await p23.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Format your notes","Dates and places in notes","More room to write","Open a whole folder","Recently closed tabs","Keyboard shortcuts"])
         await p23.click("#wn-list .wn-item >> nth=0 >> .link-btn"); await p23.wait_for_timeout(600)
         check("what's new 1.22: Show me opens a sample note, big, with the formatting help", await p23.evaluate("!document.querySelector('#nx-overlay').hidden && !document.querySelector('#nx-help').hidden && document.querySelectorAll('#nx-preview .md-check').length===3"))

@@ -446,6 +446,12 @@ body.zoomed #grid .group-title.unnamed { opacity: 0; }
   border: solid rgba(0, 0, 0, .7); border-width: 0 2px 2px 0; transform: rotate(45deg);
 }
 .tile.note.on-light .md .md-check[aria-checked="true"]::after, .nx-preview.on-light .md-check[aria-checked="true"]::after { border-color: #fff; }
+.md .md-check::before { content: ''; position: absolute; inset: -6px; } /* a bigger target than the box itself */
+.tile.note.locked { cursor: default; }
+.tile.note.locked .md li.md-task { cursor: pointer; }
+.nx-lock-icon { display: inline-grid; width: 15px; height: 15px; margin-inline-end: 6px; vertical-align: -2px; }
+.nx-lock-icon svg { width: 100%; height: 100%; }
+#nx-lock[aria-pressed="true"] { background: #fff; color: #1d1d1d; }
 .md li.md-task.checked .md-task-text { opacity: .6; text-decoration: line-through; }
 .md .md-quote { border-inline-start: 3px solid currentColor; padding-inline-start: .55em; opacity: .85; font-style: italic; }
 .md .md-hr { border: 0; border-top: 1px solid currentColor; opacity: .4; margin: .4em 0; }
