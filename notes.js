@@ -158,7 +158,77 @@ const Notes = (() => {
   }
 
   // ---- adding to a calendar
-  const firstLine = n => (String(n.text || '').split('\n').find(l => l.trim()) || n.title || 'Note').trim().slice(0, 120);
+  const firstLine = n => (plain(String(n.text || '')).split('\n').find(l => l.trim()) || n.title || 'Note').trim().slice(0, 120);
+
+  // ---- Markdown in notes, and [date: …] / [place: …] tags
+  // A tag: [date: Friday 3pm] or [place: Costco, Tustin] (Persian: تاریخ / مکان)
+  const TAG = /\[(date|place|تاریخ|مکان)\s*:\s*([^\]\n]{1,200})\]/gi;
+  const isDateTag = k => /^(date|تاریخ)$/i.test(k);
+  // A frozen date: 2026-12-18 or 2026-12-18 15:00
+  const ISO = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?$/;
+  function tagDate(value, now = new Date()) {
+    const m = ISO.exec(String(value).trim());
+    if (m) {
+      const at = new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 0, m[5] ? +m[5] : 0).getTime();
+      return Number.isFinite(at) ? { at, allDay: !m[4] } : null;
+    }
+    const f = find(value, now);
+    return f ? { at: f.at, allDay: f.allDay } : null;
+  }
+  // "Dec 18, 2026, 3:00 PM" for text sent to calendars
+  const niceDate = ({ at, allDay }) => new Date(at).toLocaleString(undefined, allDay ? { dateStyle: 'medium' } : { dateStyle: 'medium', timeStyle: 'short' });
+  function isoOf({ at, allDay }) {
+    const d = new Date(at);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}${allDay ? '' : ` ${pad(d.getHours())}:${pad(d.getMinutes())}`}`;
+  }
+  // "Friday" means this Friday when it's written: save date tags as the actual date, so they don't move on
+  function freezeTags(text, now = new Date()) {
+    return String(text).replace(TAG, (all, k, v) => {
+      if (!isDateTag(k) || ISO.test(v.trim())) return all;
+      const d = tagDate(v, now);
+      return d ? `[${k}: ${isoOf(d)}]` : all;
+    });
+  }
+  // The places in a note, in order
+  function places(text) {
+    return [...String(text).matchAll(TAG)].filter(m => !isDateTag(m[1])).map(m => m[2].trim());
+  }
+  // A note's text without the Markdown, for calendars and notifications
+  function plain(text, fmtDate) {
+    return String(text).split('\n').map(line => {
+      let l = line
+        .replace(/^\s*#{1,6}\s+/, '')
+        .replace(/^(\s*)[-*+]\s+\[( |x|X)\]\s+/, (m, sp, x) => `${sp}${x === ' ' ? '☐' : '☑'} `)
+        .replace(/^(\s*)[-*+]\s+/, '$1• ')
+        .replace(/^\s*>\s?/, '')
+        .replace(/^\s*(-{3,}|\*{3,}|_{3,})\s*$/, '');
+      l = l.replace(TAG, (all, k, v) => {
+        if (!isDateTag(k)) return v.trim();
+        const d = fmtDate && tagDate(v);
+        return d ? fmtDate(d) : v.trim();
+      });
+      return l
+        .replace(/\[([^\]]+)\]\(((?:https?:|mailto:)[^\s)]+)\)/g, '$1 ($2)')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/\*\*(.+?)\*\*|__(.+?)__/g, (m, a, b) => a || b)
+        .replace(/~~(.+?)~~/g, '$1')
+        .replace(/(^|[^\w*])\*([^*\s][^*]*?)\*(?!\w)/g, '$1$2')
+        .replace(/(^|[^\w])_([^_\s][^_]*?)_(?![\w])/g, '$1$2');
+    }).join('\n');
+  }
+  // Tick or untick the checklist item on line i
+  function toggleCheck(text, i) {
+    const lines = String(text).split('\n');
+    const m = /^(\s*[-*+]\s+\[)( |x|X)(\]\s)/.exec(lines[i] || '');
+    if (!m) return text;
+    lines[i] = m[1] + (m[2] === ' ' ? 'x' : ' ') + lines[i].slice(m[1].length + 1);
+    return lines.join('\n');
+  }
+  function checklist(text) {
+    let done = 0, total = 0;
+    for (const l of String(text).split('\n')) { const m = /^\s*[-*+]\s+\[( |x|X)\]\s/.exec(l); if (m) { total++; if (m[1] !== ' ') done++; } }
+    return { done, total };
+  }
   const pad = x => String(x).padStart(2, '0');
   const utc = t => { const d = new Date(t); return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}00Z`; };
   const ymd = t => { const d = new Date(t); return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`; };
@@ -171,11 +241,13 @@ const Notes = (() => {
   function googleUrl(n) {
     const { start, end } = span(n);
     const dates = n.when.allDay ? `${ymd(start)}/${ymd(end)}` : `${utc(start)}/${utc(end)}`;
-    return `https://calendar.google.com/calendar/render?${new URLSearchParams({ action: 'TEMPLATE', text: firstLine(n), dates, details: n.text || '' })}`;
+    const loc = places(n.text || '')[0];
+    return `https://calendar.google.com/calendar/render?${new URLSearchParams({ action: 'TEMPLATE', text: firstLine(n), dates, details: plain(n.text || '', niceDate), ...(loc ? { location: loc } : {}) })}`;
   }
   function outlookUrl(n) {
     const { start, end } = span(n);
-    const q = { path: '/calendar/action/compose', rru: 'addevent', subject: firstLine(n), body: n.text || '' };
+    const loc = places(n.text || '')[0];
+    const q = { path: '/calendar/action/compose', rru: 'addevent', subject: firstLine(n), body: plain(n.text || '', niceDate), ...(loc ? { location: loc } : {}) };
     if (n.when.allDay) Object.assign(q, { startdt: isoLocal(start).slice(0, 10), enddt: isoLocal(end).slice(0, 10), allday: 'true' });
     else Object.assign(q, { startdt: new Date(start).toISOString(), enddt: new Date(end).toISOString() });
     return `https://outlook.live.com/calendar/0/deeplink/compose?${new URLSearchParams(q)}`;
@@ -187,8 +259,9 @@ const Notes = (() => {
     const when = n.when.allDay ? [`DTSTART;VALUE=DATE:${ymd(start)}`, `DTEND;VALUE=DATE:${ymd(end)}`] : [`DTSTART:${utc(start)}`, `DTEND:${utc(end)}`];
     return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Metro Start//Notes//EN', 'BEGIN:VEVENT',
       `UID:${n.id}@metro-start`, `DTSTAMP:${utc(Date.now())}`, ...when,
-      `SUMMARY:${esc(firstLine(n))}`, ...(n.text ? [`DESCRIPTION:${esc(n.text)}`] : []),
-      ...(n.when.allDay ? [] : ['BEGIN:VALARM', 'TRIGGER:-PT10M', 'ACTION:DISPLAY', `DESCRIPTION:${esc(firstLine(n))}`, 'END:VALARM']),
+      `SUMMARY:${esc(firstLine(n))}`, ...(n.text ? [`DESCRIPTION:${esc(plain(n.text, niceDate))}`] : []),
+      ...(places(n.text || '')[0] ? [`LOCATION:${esc(places(n.text)[0])}`] : []),
+      ...(n.when.allDay ? [] : ['BEGIN:VALARM', `TRIGGER:-PT${n.alarm != null ? n.alarm : 10}M`, 'ACTION:DISPLAY', `DESCRIPTION:${esc(firstLine(n))}`, 'END:VALARM']),
       'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
   }
 
@@ -356,7 +429,7 @@ const Notes = (() => {
           if (last != null) repeat.until = Math.min(repeat.until || Infinity, last);
         }
       }
-      const text = [it.title || '', it.location ? `📍 ${it.location}` : '', it.url || '', it.description && it.description !== it.title ? it.description : '']
+      const text = [it.title || '', it.location ? `[place: ${it.location.replace(/[\[\]]/g, '')}]` : '', it.url || '', it.description && it.description !== it.title ? it.description : '']
         .filter(Boolean).join('\n').slice(0, 2000);
       out.push({ uid: it.uid || '', kind: it.kind, title: it.title || (it.kind === 'VJOURNAL' ? 'Journal entry' : 'Event'), text, when: it.when || null, repeat, done: !!it.completed,
         alarm: it.when ? alarmLead(it.alarms, it.when) : null });
@@ -397,6 +470,6 @@ const Notes = (() => {
     return nextAfter(item.when.at, item.repeat, Math.max(from, item.when.at));
   }
 
-  return { links, find, dayLabel, timeLabel, relative, state, firstLine, googleUrl, outlookUrl, ics, startOfDay,
+  return { TAG, isDateTag, tagDate, freezeTags, places, plain, toggleCheck, checklist, links, find, dayLabel, timeLabel, relative, state, firstLine, googleUrl, outlookUrl, ics, startOfDay,
     REPEAT_WORDS, nextAfter, roll, parseIcs, upcomingTime };
 })();

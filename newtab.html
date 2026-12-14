@@ -59,6 +59,10 @@
         <div class="widget-head"><span>Coming up</span><span class="widget-sub" id="upcoming-sub"></span></div>
         <ul class="widget-list upcoming-list" id="upcoming-list"></ul>
       </section>
+      <section class="widget" id="closed-widget" aria-label="Recently closed" hidden>
+        <div class="widget-head"><span>Recently closed</span></div>
+        <ul class="widget-list closed-list" id="closed-list"></ul>
+      </section>
       <section class="widget" id="news-widget" aria-label="News" hidden>
         <div class="widget-head"><span>News</span><span class="widget-sub" id="news-sub"></span></div>
         <ul class="widget-list news-list" id="news-list"></ul>
@@ -217,6 +221,38 @@
     </div>
   </div>
 
+  <!-- A note, expanded: lots of room to write, with the formatted note beside it -->
+  <div id="nx-overlay" class="overlay" hidden>
+    <div class="band nx-band" role="dialog" aria-modal="true" aria-label="Note">
+      <div class="band-inner">
+        <div class="nx-tools" role="toolbar" aria-label="Formatting">
+          <button type="button" class="btn nx-tool" data-md="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+          <button type="button" class="btn nx-tool" data-md="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+          <button type="button" class="btn nx-tool" data-md="heading" title="Heading">H</button>
+          <button type="button" class="btn nx-tool" data-md="list" title="List">• List</button>
+          <button type="button" class="btn nx-tool" data-md="check" title="Checklist">☐ Checklist</button>
+          <button type="button" class="btn nx-tool" data-md="date">Insert date</button>
+          <button type="button" class="btn nx-tool" data-md="place">Insert place</button>
+          <span class="nx-spacer"></span>
+          <button type="button" class="btn nx-tool" id="nx-help-btn" aria-expanded="false" aria-controls="nx-help">Formatting</button>
+        </div>
+        <div id="nx-help" class="nx-help" hidden>
+          <div><code># Heading</code> <code>## Smaller heading</code></div>
+          <div><code>**bold**</code> <code>*italic*</code> <code>~~struck out~~</code> <code>`code`</code></div>
+          <div><code>- item</code> <code>1. item</code> <code>- [ ] to do</code> <code>- [x] done</code></div>
+          <div><code>[text](https://…)</code> <code>&gt; quote</code> <code>---</code> line</div>
+          <div><code>[date: Friday 3pm]</code> <code>[place: Costco, Tustin]</code></div>
+          <p class="muted">Dates like “Friday” are saved as the actual date when you finish, so they don’t move on.</p>
+        </div>
+        <div class="nx-panes">
+          <textarea id="nx-text" class="nx-text" spellcheck="true" aria-label="Note text"></textarea>
+          <div id="nx-preview" class="nx-preview note-text md" aria-label="How the note looks"></div>
+        </div>
+        <div class="actions"><span class="muted small-note" id="nx-count"></span><button type="button" class="btn primary" id="nx-done">Done</button></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Save open tabs as tiles -->
   <div id="tabs-overlay" class="overlay" hidden>
     <div class="band">
@@ -355,6 +391,7 @@
       <div class="row start"><span>Show</span>
         <div class="seg seg-sm" id="set-upcoming-count" role="group" aria-label="How many to show"><button type="button" data-value="3">3</button><button type="button" data-value="5">5</button></div>
       </div>
+      <div class="row"><span>Recently closed tabs</span><input type="checkbox" class="toggle" id="set-closed"></div>
       <div class="row"><span>News</span><input type="checkbox" class="toggle" id="set-news"></div>
       <label class="field-label" for="set-news-topic">Headlines from</label>
       <select id="set-news-topic" class="text"></select>

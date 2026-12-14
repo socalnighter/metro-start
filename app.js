@@ -37,6 +37,7 @@ const DEFAULT_SETTINGS = {
   showStocks: true,
   pastEvents: 'move', // what happens to one-time events once they're over: 'keep', 'move' (to a Past events folder) or 'delete'
   alarmSound: true,
+  showClosed: false, // "Recently closed": tabs you closed, one click to bring back (needs Chrome's sessions permission)
   showUpcoming: true, // "Coming up": the next notes with a time, in the bottom bar
   upcomingCount: 3,
   stocks: ['^GSPC', '^DJI', '^IXIC'],
@@ -116,6 +117,38 @@ function openUrl(url, newTab = false) {
   }
   if (newTab) window.open(url, '_blank', 'noopener');
   else location.href = url;
+}
+
+// ---- open every site in a folder (subfolders included) as tabs, here or in a new window
+function linksIn(folder) {
+  const out = [];
+  const seen = new Set();
+  const walk = list => { for (const t of list || []) {
+    if (t.type === 'link' && t.url && !seen.has(urlKey(t.url))) { seen.add(urlKey(t.url)); out.push(t.url); }
+    if (t.type === 'folder') walk(t.children);
+  } };
+  walk(folder.children);
+  return out;
+}
+function openAllItems(folder) {
+  if (!folder || folder.type !== 'folder') return [];
+  const n = linksIn(folder).length;
+  if (!n) return [];
+  return [
+    { label: I18N.t('Open all ({n})', { n }), action: () => openAll(folder, false) },
+    { label: I18N.t('Open all in a new window'), action: () => openAll(folder, true) },
+  ];
+}
+function openAll(folder, newWindow, sure = false) {
+  const urls = linksIn(folder);
+  if (!urls.length) return;
+  if (urls.length > 20 && !sure) { // a lot of tabs: check first
+    toast(I18N.t('Open {n} tabs?', { n: urls.length }), { label: I18N.t('Open them'), run: () => openAll(folder, newWindow, true) }, 8000);
+    return;
+  }
+  if (hasChrome && newWindow && chrome.windows) chrome.windows.create({ url: urls, focused: true });
+  else if (hasChrome && chrome.tabs) urls.forEach((url, i) => chrome.tabs.create({ url, active: i === 0 }));
+  else urls.forEach(url => window.open(url, '_blank', 'noopener'));
 }
 
 function webSearch(q) {
@@ -682,7 +715,7 @@ function shownTitle(t) {
 }
 
 // ---- note tiles: a sticky note you type into right on Start
-const NOTE_MAX = 4000;
+const NOTE_MAX = 8000;
 const NOTE_COLOR = '#ffc40d';
 // dark text on light tile colors (like the classic yellow sticky note), white on the rest
 function lightColor(hex) {
@@ -714,10 +747,86 @@ function noteTileEl(t, { draggable = true, preview = false } = {}) {
     return el;
   }
   if (t.when) el.append(noteWhen(t, st));
+  const list = t.text ? Notes.checklist(t.text) : { total: 0 };
   el.append(
-    h('div', { class: 'note-text' + (t.text ? '' : ' empty') }, t.text ? noteBody(t.text) : I18N.t('Click to write a note')),
-    h('span', { class: 'note-label' }, h('span', { class: 'note-icon', html: NOTE_ICON }), shownTitle(t)));
+    h('div', { class: 'note-text md' + (t.text ? '' : ' empty') }, t.text ? noteMarkdown(t.text) : I18N.t('Click to write a note')),
+    h('span', { class: 'note-label' }, h('span', { class: 'note-icon', html: NOTE_ICON }), shownTitle(t)),
+    list.total ? h('span', { class: 'note-progress' + (list.done === list.total ? ' all' : '') }, I18N.t('{a} of {b} done', { a: list.done, b: list.total })) : '',
+    preview ? '' : h('button', { type: 'button', class: 'note-expand', title: I18N.t('Expand'), 'aria-label': I18N.t('Expand'), html: EXPAND_ICON }));
   return el;
+}
+
+// ---- Markdown in notes. Built as elements, never as HTML, so nothing typed or pasted into a note can run.
+const EXPAND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>';
+const PIN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg>';
+const DATE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="1"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>';
+const INLINE = /`([^`\n]+)`|\[(date|place|تاریخ|مکان)\s*:\s*([^\]\n]{1,200})\]|\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|(?<![\w*])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![\w*])|(?<![\w])_([^_\s](?:[^_\n]*[^_\s])?)_(?![\w])/;
+function mdInline(text, ctx) {
+  const out = [];
+  let rest = text;
+  while (rest) {
+    const m = INLINE.exec(rest);
+    if (!m) { out.push(...noteBody(rest)); break; }
+    if (m.index) out.push(...noteBody(rest.slice(0, m.index)));
+    rest = rest.slice(m.index + m[0].length);
+    if (m[1] != null) out.push(h('code', { class: 'md-code' }, m[1]));
+    else if (m[2] != null) out.push(Notes.isDateTag(m[2]) ? dateChip(m[3].trim(), ctx) : placeChip(m[3].trim()));
+    else if (m[4] != null) out.push(h('a', { class: 'note-link', href: m[5], title: m[5], draggable: 'false' }, ...mdInline(m[4], ctx)));
+    else if (m[6] != null || m[7] != null) out.push(h('strong', {}, ...mdInline(m[6] ?? m[7], ctx)));
+    else if (m[8] != null) out.push(h('s', {}, ...mdInline(m[8], ctx)));
+    else out.push(h('em', {}, ...mdInline(m[9] ?? m[10], ctx)));
+  }
+  return out;
+}
+function placeChip(place) {
+  const href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`;
+  return h('a', { class: 'note-link md-chip md-place', href, title: I18N.t('Open {x} in Google Maps', { x: place }), draggable: 'false', dataset: { newtab: '1' } },
+    h('span', { class: 'md-chip-icon', html: PIN_ICON }), place);
+}
+function dateChip(value, ctx) {
+  const d = Notes.tagDate(value);
+  if (!d) return `[${value}]`;
+  const loc = I18N.locale();
+  const day = Notes.dayLabel(d.at, loc, I18N.t);
+  const label = d.allDay ? day : `${day} · ${Notes.timeLabel(d.at, loc, settings.clock24)}`;
+  const end = d.allDay ? Notes.startOfDay(d.at) + 864e5 : d.at;
+  const now = Date.now();
+  const state = ctx.checked ? 'done' : now > end ? 'overdue' : end - now < 864e5 ? 'soon' : '';
+  return h('span', { class: 'md-chip md-date' + (state ? ` ${state}` : ''), title: new Date(d.at).toLocaleString(loc) },
+    h('span', { class: 'md-chip-icon', html: DATE_ICON }), label,
+    state !== 'done' ? h('span', { class: 'md-rel' }, ` · ${I18N.t(Notes.relative(d.at, d.allDay))}`) : '');
+}
+function noteMarkdown(text) {
+  const out = [];
+  let list = null; // the open <ul>/<ol>
+  const lines = String(text).split('\n');
+  lines.forEach((line, i) => {
+    let m;
+    const item = (kind, el) => {
+      if (!list || list.tagName.toLowerCase() !== kind) { list = h(kind, { class: 'md-list' }); out.push(list); }
+      list.append(el);
+    };
+    if ((m = /^\s*[-*+]\s+\[( |x|X)\]\s+(.*)$/.exec(line))) {
+      const checked = m[1] !== ' ';
+      item('ul', h('li', { class: 'md-task' + (checked ? ' checked' : '') },
+        h('button', { type: 'button', class: 'md-check', role: 'checkbox', 'aria-checked': String(checked), dataset: { line: String(i) }, 'aria-label': I18N.t(checked ? 'Done' : 'Not done') }),
+        h('span', { class: 'md-task-text' }, ...mdInline(m[2], { checked }))));
+      return;
+    }
+    if ((m = /^\s*[-*+]\s+(.*)$/.exec(line))) { item('ul', h('li', {}, ...mdInline(m[1], {}))); return; }
+    if ((m = /^\s*(\d{1,3})[.)]\s+(.*)$/.exec(line))) {
+      const li = h('li', {}, ...mdInline(m[2], {}));
+      if (!list || list.tagName.toLowerCase() !== 'ol') { list = h('ol', { class: 'md-list', start: m[1] }); out.push(list); }
+      list.append(li);
+      return;
+    }
+    list = null;
+    if ((m = /^\s*(#{1,3})\s+(.*)$/.exec(line))) { out.push(h('div', { class: `md-h md-h${m[1].length}` }, ...mdInline(m[2], {}))); return; }
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { out.push(h('hr', { class: 'md-hr' })); return; }
+    if ((m = /^\s*>\s?(.*)$/.exec(line))) { out.push(h('div', { class: 'md-quote' }, ...mdInline(m[1], {}))); return; }
+    out.push(h('div', { class: 'md-p' + (line.trim() ? '' : ' blank') }, ...mdInline(line, {})));
+  });
+  return out;
 }
 // The note's text with web and email addresses as links
 function noteBody(text) {
@@ -768,7 +877,7 @@ function editNote(id) {
   el.append(bar);
   const offer = () => {
     const f2 = findTile(id);
-    const found = Notes.find(area.value);
+    const found = Notes.find(area.value.replace(Notes.TAG, '')); // [date: …] tags are dates in the text, not the note's time
     const cur = f2 && f2.tile.when;
     if (!found || (cur && cur.at === found.at && cur.allDay === found.allDay)) { bar.replaceChildren(); el.classList.remove('suggesting'); return; }
     const loc = I18N.locale();
@@ -801,6 +910,7 @@ function editNote(id) {
   area.addEventListener('keydown', e => {
     e.stopPropagation(); // typing here mustn't start a tile search
     if (e.key === 'Escape') { e.preventDefault(); area.blur(); }
+    mdKeys(e, area);
   });
   area.addEventListener('click', e => e.stopPropagation());
   noteEdit = { id, area };
@@ -813,11 +923,125 @@ function editNote(id) {
       if (document.activeElement === area) return;
       noteEdit = null;
       const f2 = findTile(id);
-      if (f2) { f2.tile.text = area.value.slice(0, NOTE_MAX); commit(); }
+      if (f2) { f2.tile.text = Notes.freezeTags(area.value.slice(0, NOTE_MAX)); commit(); }
     }, 0);
   });
 }
 let noteEdit = null;
+
+// ---- typing Markdown: Ctrl+B / Ctrl+I, and the expanded note's buttons
+function mdWrap(area, mark) {
+  const { selectionStart: a, selectionEnd: b, value: v } = area;
+  const inner = v.slice(a, b) || '';
+  area.setRangeText(mark + inner + mark, a, b, 'end');
+  if (!inner) area.setSelectionRange(a + mark.length, a + mark.length);
+  else area.setSelectionRange(a + mark.length, b + mark.length);
+  area.dispatchEvent(new Event('input'));
+}
+function mdLinePrefix(area, prefix) {
+  const { selectionStart: a, value: v } = area;
+  const start = v.lastIndexOf('\n', a - 1) + 1;
+  area.setRangeText(prefix, start, start, 'end');
+  area.setSelectionRange(a + prefix.length, a + prefix.length);
+  area.dispatchEvent(new Event('input'));
+}
+function mdInsert(area, before, after = '') {
+  const { selectionStart: a, selectionEnd: b } = area;
+  const sel = area.value.slice(a, b);
+  area.setRangeText(before + sel + after, a, b, 'end');
+  const at = a + before.length + sel.length;
+  area.setSelectionRange(at, at);
+  area.dispatchEvent(new Event('input'));
+}
+function mdAction(area, what) {
+  area.focus();
+  if (what === 'bold') mdWrap(area, '**');
+  else if (what === 'italic') mdWrap(area, '*');
+  else if (what === 'heading') mdLinePrefix(area, '# ');
+  else if (what === 'list') mdLinePrefix(area, '- ');
+  else if (what === 'check') mdLinePrefix(area, '- [ ] ');
+  else if (what === 'date') mdInsert(area, `[${I18N.lang() === 'fa' ? 'تاریخ' : 'date'}: `, ']');
+  else if (what === 'place') mdInsert(area, `[${I18N.lang() === 'fa' ? 'مکان' : 'place'}: `, ']');
+}
+function mdKeys(e, area) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 'b') { e.preventDefault(); mdWrap(area, '**'); }
+  else if (k === 'i') { e.preventDefault(); mdWrap(area, '*'); }
+}
+
+// What's new "Show me": a sample note, opened big (with the formatting help)
+function showMdDemo(help) {
+  const sample = I18N.lang() === 'fa'
+    ? '# فهرست خرید\n- [ ] **شیر** و *نان*\n- [x] تخم‌مرغ\n- [ ] برداشتن سفارش [تاریخ: tomorrow 5pm] در [مکان: Costco, Tustin]\n> کیسه‌ها یادت نرود'
+    : '# Groceries\n- [ ] **Milk** and *bread*\n- [x] Eggs\n- [ ] Pick up the order [date: tomorrow 5pm] at [place: Costco, Tustin]\n> Don’t forget the bags';
+  const t = { id: uid(), type: 'note', title: 'Note', text: Notes.freezeTags(sample), color: NOTE_COLOR, size: 'wide' };
+  tiles.push(t);
+  commit();
+  setTimeout(() => {
+    expandNote(t.id);
+    if (help && nx.help.hidden) nx.helpBtn.click();
+  }, 80);
+}
+
+// ---- a note, expanded
+const nx = { overlay: $('#nx-overlay'), text: $('#nx-text'), preview: $('#nx-preview'), help: $('#nx-help'), helpBtn: $('#nx-help-btn'), count: $('#nx-count'), id: null };
+function expandNote(id) {
+  if (noteEdit) { // finish typing in the tile first
+    const { area } = noteEdit;
+    const f0 = findTile(noteEdit.id);
+    if (f0) f0.tile.text = area.value.slice(0, NOTE_MAX);
+    noteEdit = null;
+  }
+  const f = findTile(id);
+  if (!f) return;
+  nx.id = id;
+  nx.text.maxLength = NOTE_MAX;
+  nx.text.value = f.tile.text || '';
+  nx.overlay.querySelector('.nx-band').style.setProperty('--note-color', f.tile.color);
+  nx.preview.classList.toggle('on-light', lightColor(f.tile.color));
+  nxPreview();
+  openOverlay(nx.overlay);
+  setTimeout(() => { nx.text.focus(); nx.text.setSelectionRange(nx.text.value.length, nx.text.value.length); }, 60);
+}
+function nxPreview() {
+  const v = nx.text.value;
+  nx.preview.replaceChildren(...(v.trim() ? noteMarkdown(v) : [h('span', { class: 'muted' }, I18N.t('Your formatted note shows here.'))]));
+  nx.count.textContent = I18N.t('{n} of {max} characters', { n: v.length, max: NOTE_MAX });
+}
+const nxSave = debounce(() => {
+  const f = nx.id && findTile(nx.id);
+  if (f) { f.tile.text = nx.text.value.slice(0, NOTE_MAX); saveTiles(); }
+}, 600);
+function closeExpanded() {
+  if (nx.overlay.hidden) return;
+  const f = nx.id && findTile(nx.id);
+  if (f) f.tile.text = Notes.freezeTags(nx.text.value.slice(0, NOTE_MAX));
+  nx.id = null;
+  closeOverlay(nx.overlay);
+  commit();
+}
+nx.text.addEventListener('input', () => { nxPreview(); nxSave(); });
+nx.text.addEventListener('keydown', e => {
+  e.stopPropagation();
+  if (e.key === 'Escape') { e.preventDefault(); closeExpanded(); }
+  mdKeys(e, nx.text);
+});
+nx.overlay.querySelectorAll('[data-md]').forEach(b => b.addEventListener('click', () => mdAction(nx.text, b.dataset.md)));
+nx.helpBtn.addEventListener('click', () => {
+  nx.help.hidden = !nx.help.hidden;
+  nx.helpBtn.setAttribute('aria-expanded', String(!nx.help.hidden));
+  nx.overlay.querySelector('.nx-band').classList.toggle('with-help', !nx.help.hidden);
+});
+nx.preview.addEventListener('click', e => {
+  const check = e.target.closest('.md-check');
+  if (check) { nx.text.value = Notes.toggleCheck(nx.text.value, +check.dataset.line); nxPreview(); nxSave(); return; }
+  const link = e.target.closest('a.note-link');
+  if (link) { e.preventDefault(); openUrl(link.getAttribute('href'), true); }
+});
+$('#nx-done').addEventListener('click', closeExpanded);
+nx.overlay.addEventListener('click', e => { if (e.target === nx.overlay) closeExpanded(); });
+
 function resumeNote(sel) {
   const { id, area } = noteEdit;
   const el = document.querySelector(`.tile.note[data-id="${CSS.escape(id)}"]`);
@@ -1231,8 +1455,11 @@ function bindTileEvents(container, getFolderId) {
     if (t.type === 'game') { e.preventDefault(); flipThen(el, t, () => openGame(t.game)); return; }
     if (t.type === 'note') {
       e.preventDefault();
+      const check = e.target.closest('.md-check');
+      if (check) { e.stopPropagation(); t.text = Notes.toggleCheck(t.text, +check.dataset.line); commit(); return; }
+      if (e.target.closest('.note-expand')) { e.stopPropagation(); expandNote(t.id); return; }
       const link = e.target.closest('a.note-link');
-      if (link) { openUrl(link.getAttribute('href'), e.ctrlKey || e.metaKey || e.shiftKey); return; }
+      if (link) { openUrl(link.getAttribute('href'), !!link.dataset.newtab || e.ctrlKey || e.metaKey || e.shiftKey); return; }
       editNote(t.id);
       return;
     }
@@ -1678,6 +1905,7 @@ function addMenu(x, y, parentId = null) {
     { label: 'Add a news feed', sub: feedMenuItems(parentId) },
     { label: 'Add a game', sub: gameItems(parentId) },
     { label: 'Save open tabs', action: () => openTabsImport(parentId) },
+    ...(parentId ? openAllItems(findTile(parentId) && findTile(parentId).tile) : []),
     ...(parentId ? [] : [{ label: 'Import bookmarks…', action: openBookmarkImport }]),
     '-',
     { label: 'Personalize…', action: openSettings },
@@ -1727,10 +1955,14 @@ function tileMenu(e, folderId) {
   if (!f) return;
   const t = f.tile;
   const items = [];
-  if (t.type === 'folder') items.push({ label: 'Open', action: () => openFolder(t.id) });
+  if (t.type === 'folder') {
+    items.push({ label: 'Open', action: () => openFolder(t.id) });
+    items.push(...openAllItems(t));
+  }
   else if (t.type === 'game') items.push({ label: 'Play', action: () => openGame(t.game) });
   else if (t.type === 'note') {
     items.push({ label: 'Edit note', action: () => editNote(t.id) });
+    items.push({ label: 'Expand', action: () => expandNote(t.id) });
     items.push({ label: t.when ? 'Change the time…' : 'Add a time…', action: () => openEditor({ tile: t, focus: 'when' }) });
     if (t.when) {
       items.push({ label: t.done ? 'Mark as not done' : 'Mark as done', action: () => {
@@ -2387,6 +2619,7 @@ function applyFont(font) {
 function syncSettingsUI() {
   renderPlaceSettings();
   $('#set-upcoming').checked = settings.showUpcoming;
+  $('#set-closed').checked = !!settings.showClosed;
   $('#set-alarm-sound').checked = settings.alarmSound !== false;
   setSeg($('#set-past'), settings.pastEvents || 'move');
   setSeg($('#set-upcoming-count'), String(settings.upcomingCount));
@@ -2497,6 +2730,12 @@ set.city.addEventListener('input', () => searchCities(set.city.value.trim()));
 
 $('#set-alarm-sound').addEventListener('change', e => { updateSetting(s => { s.alarmSound = e.target.checked; }); if (e.target.checked) chime(); });
 onSeg($('#set-past'), v => { updateSetting(s => { s.pastEvents = v; }); tidyPastEvents(); });
+$('#set-closed').addEventListener('change', async e => {
+  const on = e.target.checked;
+  if (on && !(await askForSessions())) { e.target.checked = false; return; }
+  updateSetting(s => { s.showClosed = on; });
+  renderClosed();
+});
 $('#set-upcoming').addEventListener('change', e => { updateSetting(s => { s.showUpcoming = e.target.checked; }); renderUpcoming(); });
 onSeg($('#set-upcoming-count'), v => { updateSetting(s => { s.upcomingCount = +v; }); renderUpcoming(); });
 
@@ -3352,6 +3591,10 @@ let noteMinute = -1;
 // ---- What's new: shown once on each computer after an update that has news (versions you skipped are merged),
 // and a short welcome on a new install. Personalize has a link to see it again.
 const ICONS = {
+  expand: '<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>',
+  folderOpen: '<path d="M3 7.5V18a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-8l-2-2.5H4a1 1 0 0 0-1 1z"/><path d="M10 12.5h6M13.5 10l2.5 2.5-2.5 2.5"/>',
+  restore: '<path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4"/><path d="M12 8v4l2.5 1.5"/>',
+  keys: '<rect x="2.5" y="6" width="19" height="12" rx="1.5"/><path d="M6 10h.01M9 10h.01M12 10h.01M15 10h.01M18 10h.01M7 14h10"/>',
   groups: '<rect x="3" y="4" width="8" height="7"/><rect x="13" y="4" width="8" height="7"/><rect x="3" y="13" width="18" height="7"/>',
   closeTabs: '<path d="M3 8V19h18V8zM3 8l1.5-3h6L12 8"/><path d="M10 11.5l4 4M14 11.5l-4 4"/>',
   tabs: '<path d="M3 8V19h18V8zM3 8l1.5-3h6L12 8M12 8l1.5-3h5L20 8"/><path d="M8 13h8M8 16h5"/>',
@@ -3365,6 +3608,14 @@ const ICONS = {
   note: '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 12h8M8 16h5"/>',
 };
 const NEWS = [
+  { v: '1.22.0', items: [
+    { icon: 'note', color: '#e3a21a', title: 'Format your notes', text: 'Notes understand Markdown: # headings, **bold**, *italic*, lists and links. Start a line with - [ ] for a checklist you can tick right on the tile, with “2 of 5 done” in the corner.', show: () => showMdDemo(true) },
+    { icon: 'calendar', color: '#e51400', title: 'Dates and places in notes', text: 'Type [date: Friday 3pm] for a date that turns orange when it’s close and red when it’s overdue, or [place: Costco, Tustin] for a link to the map. A note’s first place goes along when you add it to your calendar.' },
+    { icon: 'expand', color: '#603cba', title: 'More room to write', text: 'New notes start wide, long notes scroll, and the Expand button opens a big editor with buttons for formatting and the finished note beside it.', show: () => showMdDemo(false) },
+    { icon: 'folderOpen', color: '#2d89ef', title: 'Open a whole folder', text: 'Right-click a folder and choose Open all to open every site in it at once, or Open all in a new window. Handy with Save open tabs.' },
+    { icon: 'restore', color: '#00aba9', title: 'Recently closed tabs', text: 'Turn on Recently closed in Personalize to see the tabs you just closed at the bottom of Start. One click brings one back.', show: () => { openSettings(); setTimeout(() => $('#set-closed').scrollIntoView({ block: 'center', behavior: 'smooth' }), 120); } },
+    { icon: 'keys', color: '#5d5d5d', title: 'Keyboard shortcuts', text: 'Use the arrow keys to move between tiles and Enter to open one. Hold Alt to see numbers on your first nine tiles, and press Alt+1 to 9 to open them.', show: () => { showKeys(true); setTimeout(() => showKeys(false), 3000); } },
+  ] },
   { v: '1.21.0', items: [
     { icon: 'tabs', color: '#2d89ef', title: 'Save your open tabs', text: 'Select + and then Save open tabs to turn the tabs you have open into tiles, in a new folder named after today’s date. Pick the tabs you want; ones already on Start are left unticked.', show: () => openTabsImport(null) },
     { icon: 'groups', color: '#00a300', title: 'Windows and tab groups come along', text: 'Each window gets its own folder, and each Chrome tab group becomes a folder with the group’s name and color.' },
@@ -3393,7 +3644,7 @@ function showNews(items, title, sub) {
   whatsNew.title.textContent = I18N.t(title);
   whatsNew.sub.textContent = sub || '';
   whatsNew.sub.hidden = !sub;
-  whatsNew.list.replaceChildren(...items.slice(0, 5).map(it => h('li', { class: 'wn-item' },
+  whatsNew.list.replaceChildren(...items.slice(0, 6).map(it => h('li', { class: 'wn-item' },
     h('span', { class: 'wn-icon', style: { background: it.color }, html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[it.icon]}</svg>` }),
     h('div', { class: 'wn-text' },
       h('strong', {}, I18N.t(it.title)),
@@ -3604,7 +3855,7 @@ cal.add.addEventListener('click', () => {
 });
 
 function addNote(parentId) {
-  const t = { id: uid(), type: 'note', title: 'Note', text: '', color: NOTE_COLOR, size: 'medium' };
+  const t = { id: uid(), type: 'note', title: 'Note', text: '', color: NOTE_COLOR, size: 'wide' };
   const parent = findFolder(parentId);
   (parent ? parent.children : tiles).push(t);
   commit();
@@ -3746,7 +3997,47 @@ function renderWidget(kind) {
   }
   $(kind === 'news' ? '#news-sub' : '#stocks-sub').title = c.error ? `Last update failed: ${c.error}` : `Updated ${new Date(c.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
 }
-function renderWidgets() { renderWidget('news'); renderWidget('stocks'); renderUpcoming(); }
+function renderWidgets() { renderWidget('news'); renderWidget('stocks'); renderUpcoming(); renderClosed(); }
+
+// ---- "Recently closed": the last few tabs and windows you closed; one click brings one back
+const SESSIONS = { permissions: ['sessions'] };
+function askForSessions() { // from a click, so Chrome can ask
+  if (!hasChrome || !chrome.permissions) return Promise.resolve(false);
+  return chrome.permissions.request(SESSIONS).catch(() => false);
+}
+let closedHooked = false;
+async function renderClosed() {
+  const el = $('#closed-widget');
+  if (!settings.showClosed || settings.widgetPos === 'hidden' || !hasChrome || !chrome.permissions) { el.hidden = true; return; }
+  const ok = await chrome.permissions.contains(SESSIONS).catch(() => false);
+  const list = $('#closed-list');
+  if (!ok || !chrome.sessions) { // turned on on another computer (sync): this one still needs Chrome's OK
+    el.hidden = false;
+    list.replaceChildren(h('li', {}, h('button', { type: 'button', class: 'up-item closed-allow', onclick: async () => { if (await askForSessions()) renderClosed(); } },
+      h('span', { class: 'up-title' }, I18N.t('Allow Metro Start to show your recently closed tabs')))));
+    return;
+  }
+  if (!closedHooked && chrome.sessions.onChanged) { closedHooked = true; chrome.sessions.onChanged.addListener(debounce(renderClosed, 300)); }
+  let items = [];
+  try { items = await chrome.sessions.getRecentlyClosed({ maxResults: 10 }); } catch { items = []; }
+  const own = chrome.runtime.getURL('');
+  const rows = items.map(x => {
+    if (x.tab) {
+      if (!x.tab.url || x.tab.url.startsWith(own) || /^chrome:\/\/newtab/i.test(x.tab.url)) return null;
+      return { id: x.tab.sessionId, title: x.tab.title || prettyName(x.tab.url), url: x.tab.url };
+    }
+    if (x.window) return { id: x.window.sessionId, title: I18N.t('Window with {n} tabs', { n: (x.window.tabs || []).length }), window: true };
+    return null;
+  }).filter(Boolean).slice(0, settings.upcomingCount || 3);
+  el.hidden = !rows.length;
+  list.replaceChildren(...rows.map(r => h('li', {}, h('button', {
+    type: 'button', class: 'up-item closed-item', title: r.url || r.title,
+    onclick: () => chrome.sessions.restore(r.id).catch(() => { if (r.url) openUrl(r.url, true); }),
+  },
+  r.url ? h('img', { class: 'closed-fav', src: faviconSrc(r.url), alt: '', referrerpolicy: 'no-referrer', onerror: e => { e.target.style.visibility = 'hidden'; } })
+    : h('span', { class: 'closed-fav closed-win', html: FOLDER_ICON }),
+  h('span', { class: 'up-title' }, r.title)))));
+}
 
 // ---- "Coming up": the next few notes with a time, in order; select one to go to its note
 function upcomingNotes() {
@@ -3967,6 +4258,7 @@ document.addEventListener('keydown', e => {
     else if (!headlines.overlay.hidden) closeHeadlines();
     else if (!cal.overlay.hidden) closeOverlay(cal.overlay);
     else if (!tabsUI.overlay.hidden) closeTabsImport();
+    else if (!nx.overlay.hidden) closeExpanded();
     else if (!whatsNew.overlay.hidden) closeNews();
     else if (!bm.overlay.hidden) closeBookmarkImport();
     else if (!wp.overlay.hidden) closeGallery();
@@ -3975,15 +4267,82 @@ document.addEventListener('keydown', e => {
     else if (searchInput.value) clearSearch();
     return;
   }
-  // Like Windows 8: just start typing on Start to search
   if (gameSession) return;
+  if (keyNav(e)) return;
+  // Like Windows 8: just start typing on Start to search
   if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
   if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
-  if (!ed.overlay.hidden || !headlines.overlay.hidden || !cal.overlay.hidden || !whatsNew.overlay.hidden || !tabsUI.overlay.hidden || !bm.overlay.hidden || !wp.overlay.hidden || openFolderId || settingsPanel.classList.contains('open') || !ctx.hidden) return;
+  if (!ed.overlay.hidden || !headlines.overlay.hidden || !cal.overlay.hidden || !whatsNew.overlay.hidden || !tabsUI.overlay.hidden || !nx.overlay.hidden || !bm.overlay.hidden || !wp.overlay.hidden || openFolderId || settingsPanel.classList.contains('open') || !ctx.hidden) return;
   if (e.key === ' ') return;
   searchInput.focus();
 });
 document.addEventListener('pointerdown', e => { if (!ctx.hidden && !ctx.contains(e.target)) hideMenu(); });
+
+// ---- keyboard: arrow keys move between tiles, Enter opens, Alt+1…9 open the first nine (hold Alt to see the numbers)
+function overlayOpen() {
+  return !ed.overlay.hidden || !headlines.overlay.hidden || !cal.overlay.hidden || !whatsNew.overlay.hidden || !tabsUI.overlay.hidden
+    || !nx.overlay.hidden || !bm.overlay.hidden || !wp.overlay.hidden || settingsPanel.classList.contains('open') || !ctx.hidden;
+}
+function navTiles() {
+  const box = openFolderId ? $('#folder-grid') : grid;
+  return [...box.querySelectorAll('.tile[data-id]')].filter(el => el.offsetParent && el.parentElement.closest('.tile') == null);
+}
+function moveFocus(dir) {
+  const tilesHere = navTiles();
+  if (!tilesHere.length) return;
+  const cur = document.activeElement && document.activeElement.closest && document.activeElement.closest('.tile[data-id]');
+  if (!cur || !tilesHere.includes(cur)) { focusTile(tilesHere[0]); return; }
+  const r = cur.getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  let best = null, bestScore = Infinity;
+  for (const el of tilesHere) {
+    if (el === cur) continue;
+    const q = el.getBoundingClientRect();
+    const x = q.left + q.width / 2, y = q.top + q.height / 2;
+    const dx = x - cx, dy = y - cy;
+    const ahead = dir === 'ArrowRight' ? q.left >= r.right - 4 : dir === 'ArrowLeft' ? q.right <= r.left + 4 : dir === 'ArrowDown' ? q.top >= r.bottom - 4 : q.bottom <= r.top + 4;
+    if (!ahead) continue;
+    const along = Math.abs(dir === 'ArrowRight' || dir === 'ArrowLeft' ? dx : dy);
+    const across = Math.abs(dir === 'ArrowRight' || dir === 'ArrowLeft' ? dy : dx);
+    const score = along + across * 2.5;
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  if (best) focusTile(best);
+}
+function focusTile(el) {
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: settings.animations ? 'smooth' : 'auto' });
+}
+function showKeys(on) {
+  document.body.classList.toggle('show-keys', on);
+  navTiles().forEach((el, i) => { if (on && i < 9) el.dataset.key = String(i + 1); else delete el.dataset.key; });
+}
+function keyNav(e) {
+  if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return false;
+  if (overlayOpen() || zoomed) return false;
+  if (['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    moveFocus(e.key);
+    return true;
+  }
+  if (e.key === 'Alt' && !e.repeat) { showKeys(true); return true; }
+  const n = /^Digit([1-9])$/.exec(e.code);
+  if (n && e.altKey && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    const el = navTiles()[+n[1] - 1];
+    showKeys(false);
+    if (!el) return true;
+    const f = findTile(el.dataset.id);
+    if (f && f.tile.type === 'link') openUrl(f.tile.url, e.shiftKey);
+    else el.click();
+    return true;
+  }
+  return false;
+}
+document.addEventListener('keyup', e => { if (e.key === 'Alt') showKeys(false); });
+window.addEventListener('blur', () => showKeys(false));
+// from the search box, the down arrow goes to the results
+searchInput.addEventListener('keydown', e => { if (e.key === 'ArrowDown') { const first = navTiles()[0]; if (first) { e.preventDefault(); focusTile(first); } } });
 window.addEventListener('blur', hideMenu);
 
 scroller.addEventListener('wheel', e => {
@@ -4121,7 +4480,8 @@ function toast(msg, action, ms = 5000) {
   widgetCache = (await Store.get('widgetCache', null)) || { news: null, stocks: null };
   refreshWidgets();
   setInterval(() => refreshWidgets(), 60e3); // only refetches what's stale
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshWidgets(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshWidgets(); renderClosed(); } });
+  renderClosed();
   if (hasChromeStorage) chrome.storage.local.remove('liveCache').catch(() => {}); // leftover from the live-tiles version
   if (!(await Store.get('tiles', null))) saveTiles();
   maybeShowNews(freshInstall);

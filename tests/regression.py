@@ -651,7 +651,7 @@ async def main():
         fam=await pgc.evaluate("(()=>{const f=tiles.find(t=>t.title==='Family'&&t.type==='folder');return f&&f.children.map(c=>[c.text.split('\\n')[0],!!c.when,!!c.repeat,c.icsUid])})()")
         check("calendar import: notes with times in the folder", fam is not None and len(fam)==4 and all(x[1] for x in fam), fam)
         dent=await pgc.evaluate("(()=>{const n=everyTile().map(x=>x.tile).find(t=>t.icsUid==='dentist-1');const d=new Date(n.when.at);return [d.getHours(),d.getMinutes(),n.text]})()")
-        check("calendar import: time zones (3 PM New York = 12 PM here), place and links kept", dent[0]==12 and dent[1]==0 and "📍 12 Main St" in dent[2] and "https://smiles.example.com/x" in dent[2], dent)
+        check("calendar import: time zones (3 PM New York = 12 PM here), place and links kept", dent[0]==12 and dent[1]==0 and "[place: 12 Main St]" in dent[2] and "https://smiles.example.com/x" in dent[2], dent)
         sd=await pgc.evaluate("(()=>{const n=everyTile().map(x=>x.tile).find(t=>t.icsUid==='standup-1');return [n.when.at>=Date.now()-3600e3, new Date(n.when.at).getHours(), n.repeat.freq]})()")
         check("calendar import: a weekly repeat starts at its next time", sd==[True,9,"weekly"], sd)
         # importing the same file again updates instead of duplicating
@@ -847,6 +847,109 @@ async def main():
         check("saved alarms and Past events survive loading", kept[0].get('alarm')==15 and kept[0].get('alarmSnooze')==5e12 and kept[0].get('pastMoved') and kept[1].get('pastEvents') and 'alarm' not in kept[2], kept)
         check("no page errors (1.20)", not errs3, str(errs3))
 
+        # ---- 1.22: open all, Markdown notes, date and place tags, expanded notes, recently closed, keyboard
+        STUB22="""window.__opened=[];window.__windows=[];window.__restored=[];
+          chrome.tabs={create:async o=>{__opened.push(o.url)},remove:async()=>{}};
+          chrome.windows={create:async o=>{__windows.push(o.url)}};
+          chrome.sessions={getRecentlyClosed:async()=>[{tab:{sessionId:'s1',url:'https://closed.example.com/a',title:'Closed page'}},{tab:{sessionId:'s0',url:'chrome://newtab/',title:'New Tab'}},{window:{sessionId:'s2',tabs:[{},{},{}]}},{tab:{sessionId:'s3',url:'https://other.example.org/',title:'Other'}}],restore:async id=>{__restored.push(id)},onChanged:{addListener(){}}};"""
+        pm=await b.new_page(viewport={"width":1440,"height":860}); errsm=[]
+        pm.on("pageerror", lambda e: errsm.append(str(e)))
+        await pm.add_init_script(INIT+STUB22); await pm.route("**/*", route); await pm.goto(URL); await pm.wait_for_timeout(1200)
+        # open all
+        await pm.evaluate("""tiles.push({id:'oa',type:'folder',title:'Work',color:'#2d89ef',size:'medium',children:[
+          {id:'oa1',type:'link',title:'A',url:'https://a.example/',color:'#111',size:'medium',icon:{mode:'favicon'}},
+          {id:'oa2',type:'link',title:'B',url:'https://b.example/',color:'#111',size:'medium',icon:{mode:'favicon'}},
+          {id:'oa3',type:'note',title:'Note',text:'x',color:'#111',size:'medium'},
+          {id:'oas',type:'folder',title:'Sub',color:'#111',size:'medium',children:[{id:'oa4',type:'link',title:'C',url:'https://c.example/',color:'#111',size:'medium',icon:{mode:'favicon'}},{id:'oa5',type:'link',title:'A again',url:'https://a.example/',color:'#111',size:'medium',icon:{mode:'favicon'}}]}]});commit()""")
+        await pm.wait_for_timeout(200)
+        await pm.click("#grid .tile[data-id='oa']", button="right"); await pm.wait_for_timeout(150)
+        items=await pm.evaluate("[...document.querySelectorAll('#ctx .ctx-item')].map(e=>e.textContent)")
+        check("open all: in the folder's menu with a count (subfolders in, repeats out)", "Open all (3)" in items and "Open all in a new window" in items, items)
+        await pm.click("#ctx .ctx-item >> text=Open all (3)"); await pm.wait_for_timeout(200)
+        check("open all: opens each site as a tab", await pm.evaluate("__opened")==["https://a.example/","https://b.example/","https://c.example/"], await pm.evaluate("__opened"))
+        await pm.click("#grid .tile[data-id='oa']", button="right"); await pm.click("#ctx .ctx-item >> text=Open all in a new window"); await pm.wait_for_timeout(200)
+        check("open all: or in a new window", await pm.evaluate("__windows")==[["https://a.example/","https://b.example/","https://c.example/"]])
+        await pm.evaluate("const f=findTile('oa').tile;for(let i=0;i<25;i++)f.children.push({id:'m'+i,type:'link',title:'M'+i,url:'https://m'+i+'.example/',color:'#111',size:'medium',icon:{mode:'favicon'}});commit();__opened.length=0;openAll(findTile('oa').tile,false)")
+        await pm.wait_for_timeout(150)
+        check("open all: asks first when it's a lot of tabs", await pm.evaluate("__opened.length")==0 and "Open 28 tabs?" in await pm.text_content("#toast"), await pm.text_content("#toast"))
+        await pm.click("#toast button >> text=Open them"); await pm.wait_for_timeout(200)
+        check("open all: and opens them when you say so", await pm.evaluate("__opened.length")==28)
+        # Markdown
+        await pm.evaluate(r"""tiles.push({id:'md',type:'note',title:'Note',color:'#e3a21a',size:'large',text:'# Groceries\n- [ ] **Milk** and *eggs*\n- [x] Bread\n- [ ] Pick up [date: 2020-01-01 10:00] at [place: Costco, Tustin]\n> bags\n---\n1. one\n[site](https://example.com) [bad](javascript:alert(1)) <img src=x onerror=alert(1)> `code` ~~old~~\nlater [date: 2099-06-01]'});commit()""")
+        await pm.wait_for_timeout(250)
+        T="#grid .tile[data-id='md']"
+        check("markdown: heading", await pm.text_content(T+" .md-h1")=="Groceries")
+        check("markdown: bold and italic", await pm.text_content(T+" strong")=="Milk" and await pm.text_content(T+" em")=="eggs")
+        check("markdown: checklist with progress", await pm.evaluate(f"document.querySelectorAll(\"{T} .md-check\").length")==3 and await pm.text_content(T+" .note-progress")=="1 of 3 done")
+        check("markdown: quote, line, numbered list, code, struck out", await pm.evaluate(f"['.md-quote','.md-hr','ol.md-list','.md-code','s'].every(q=>document.querySelector(\"{T} \"+q))"))
+        check("markdown: links made safe (only web links)", await pm.evaluate(f"[...document.querySelectorAll(\"{T} a.note-link:not(.md-chip)\")].map(a=>a.getAttribute('href'))")==["https://example.com"])
+        check("markdown: HTML stays text", await pm.evaluate(f"!document.querySelector(\"{T} img\") && document.querySelector(\"{T}\").textContent.includes('<img src=x')"))
+        place=await pm.evaluate(f"document.querySelector(\"{T} .md-place\").getAttribute('href')")
+        check("place: a chip linking to the map", place=="https://www.google.com/maps/search/?api=1&query=Costco%2C%20Tustin", place)
+        check("date: overdue chip is red, a later one isn't", await pm.evaluate(f"(()=>{{const d=[...document.querySelectorAll(\"{T} .md-date\")];return d[0].classList.contains('overdue')&&!d[1].classList.contains('overdue')}})()"))
+        await pm.click(T+" .md-check >> nth=0"); await pm.wait_for_timeout(200)
+        check("checklist: tick it right on the tile", await pm.evaluate("findTile('md').tile.text.split('\\n')[1]")=="- [x] **Milk** and *eggs*" and await pm.text_content(T+" .note-progress")=="2 of 3 done")
+        check("checklist: ticking doesn't open the note for typing", not await pm.evaluate(f"document.querySelector(\"{T}\").classList.contains('editing')"))
+        await pm.evaluate("window.__popups=[];window.open=(u,t)=>{__popups.push([u,t])}")
+        await pm.click(T+" .md-place"); await pm.wait_for_timeout(150)
+        pop=await pm.evaluate("__popups.filter(p=>p[0])")
+        check("place: opens the map in a new tab", len(pop)==1 and pop[0][0].startswith("https://www.google.com/maps/search/") and pop[0][1]=="_blank", pop)
+        # calendar exports carry the place and plain text
+        g=await pm.evaluate("(()=>{const t=findTile('md').tile;t.when={at:Date.now()+864e5,allDay:false};return Notes.googleUrl(t)})()")
+        check("add to calendar: place goes as the location, text without Markdown", "location=Costco%2C+Tustin" in g and "details=Groceries" in g and "**" not in g.replace('%2A','*'), g[:300])
+        check("first line without Markdown (names, notifications)", await pm.evaluate("Notes.firstLine(findTile('md').tile)")=="Groceries")
+        # new notes, typing, Ctrl+B, freezing relative dates
+        await pm.evaluate("addNote(null)"); await pm.wait_for_timeout(300)
+        check("new notes start wide", await pm.evaluate("tiles[tiles.length-1].size")=="wide")
+        nid=await pm.evaluate("tiles[tiles.length-1].id")
+        await pm.keyboard.type("Buy "); await pm.keyboard.press("Control+b"); await pm.keyboard.type("milk"); await pm.keyboard.press("End"); await pm.keyboard.type(" [date: tomorrow 9am]")
+        await pm.wait_for_timeout(300)
+        check("typing: no time suggestion for a [date: …] tag", not await pm.evaluate(f"document.querySelector('.tile[data-id=\"{nid}\"]').classList.contains('suggesting')"))
+        await pm.evaluate("document.activeElement.blur()"); await pm.wait_for_timeout(300)
+        txt=await pm.evaluate(f"findTile('{nid}').tile.text")
+        import datetime as _d
+        tm=(_d.date.today()+_d.timedelta(days=1)).isoformat()
+        check("typing: Ctrl+B makes bold; 'tomorrow' is saved as the real date", txt==f"Buy **milk** [date: {tm} 09:00]", txt)
+        # expanded note
+        await pm.hover(f".tile[data-id='{nid}']"); await pm.click(f".tile[data-id='{nid}'] .note-expand"); await pm.wait_for_timeout(300)
+        check("expand: opens the big editor with the note", await pm.evaluate("!document.querySelector('#nx-overlay').hidden") and await pm.input_value("#nx-text")==txt)
+        await pm.click("#nx-text"); await pm.keyboard.press("Control+End"); await pm.keyboard.press("Enter")
+        await pm.click(".nx-tool[data-md=check]"); await pm.keyboard.type("Call mom ")
+        await pm.click(".nx-tool[data-md=place]"); await pm.keyboard.type("Home")
+        await pm.wait_for_timeout(200)
+        check("expand: buttons add a checklist item and a place", (await pm.input_value("#nx-text")).endswith("- [ ] Call mom [place: Home]"), await pm.input_value("#nx-text"))
+        check("expand: the formatted note shows beside it", await pm.evaluate("document.querySelectorAll('#nx-preview .md-check').length")==1 and await pm.evaluate("!!document.querySelector('#nx-preview .md-place')"))
+        await pm.click("#nx-help-btn")
+        check("expand: Formatting help", await pm.evaluate("!document.querySelector('#nx-help').hidden"))
+        await pm.keyboard.press("Escape"); await pm.wait_for_timeout(300)
+        check("expand: Esc saves and closes", await pm.evaluate("document.querySelector('#nx-overlay').hidden") and (await pm.evaluate(f"findTile('{nid}').tile.text")).endswith("[place: Home]"))
+        # recently closed
+        check("recently closed: off until turned on", await pm.evaluate("document.querySelector('#closed-widget').hidden"))
+        await pm.evaluate("openSettings()"); await pm.wait_for_timeout(250)
+        await pm.click("#set-closed"); await pm.wait_for_timeout(400)
+        await pm.evaluate("closeSettings()")
+        check("recently closed: asks Chrome for the sessions permission", await pm.evaluate("__perm.some(p=>p.permissions&&p.permissions.includes('sessions'))"))
+        rows=await pm.evaluate("[...document.querySelectorAll('#closed-list .up-title')].map(e=>e.textContent)")
+        check("recently closed: tabs and windows, without new tab pages", rows==["Closed page","Window with 3 tabs","Other"], rows)
+        await pm.click("#closed-list .closed-item >> nth=0"); await pm.wait_for_timeout(150)
+        check("recently closed: one click brings it back", await pm.evaluate("__restored")==["s1"])
+        # keyboard
+        await pm.evaluate("document.activeElement.blur(); window.scrollTo(0,0)")
+        await pm.keyboard.press("ArrowRight"); await pm.wait_for_timeout(100)
+        first=await pm.evaluate("document.activeElement.dataset.id")
+        check("keyboard: an arrow key goes to the first tile", first==await pm.evaluate("navTiles()[0].dataset.id"))
+        await pm.keyboard.press("ArrowRight"); await pm.wait_for_timeout(150)
+        check("keyboard: arrows move between tiles", await pm.evaluate("document.activeElement.dataset.id")!=first and await pm.evaluate("!!document.activeElement.closest('.tile')"))
+        await pm.keyboard.down("Alt"); await pm.wait_for_timeout(100)
+        check("keyboard: hold Alt to see numbers", await pm.evaluate("document.querySelectorAll('.tile[data-key]').length")==9 and await pm.evaluate("navTiles()[0].dataset.key")=="1")
+        await pm.keyboard.press("Digit1"); await pm.keyboard.up("Alt"); await pm.wait_for_timeout(500)
+        check("keyboard: Alt+1 opens the first tile", await pm.evaluate("openFolderId")==await pm.evaluate("findTile(document.querySelector('#grid .tile[data-id]').dataset.id).tile.type==='folder' ? document.querySelector('#grid .tile[data-id]').dataset.id : null") or await pm.evaluate("__opened.length")>28)
+        check("keyboard: numbers hide when Alt is let go", await pm.evaluate("document.querySelectorAll('.tile[data-key]').length")==0)
+        await pm.keyboard.press("Escape"); await pm.wait_for_timeout(300)
+        await pm.keyboard.type("2048"); await pm.wait_for_timeout(200)
+        check("keyboard: typing still searches (digits too)", await pm.input_value("#search")=="2048")
+        check("no page errors (1.22)", not errsm, str(errsm))
+
         # ---- 1.21: save open tabs
         TABS_STUB="""window.__removed=[];window.__permRemoved=[];chrome.permissions.remove=async p=>{__permRemoved.push(p);return true};
           chrome.windows={getCurrent:async()=>({id:1}),getAll:async()=>[
@@ -926,8 +1029,12 @@ async def main():
         p21, e21 = await news_page("1.20.0", True, "1.21.0")
         check("what's new 1.21: just this version's news", await p21.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Save your open tabs","Windows and tab groups come along","Close them in one go"])
         p22, e22 = await news_page("1.19.0", True, "1.21.0")
-        check("what's new: skipped 1.20 is merged in, newest first, at most 5", (await p22.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)"))[:4]==["Save your open tabs","Windows and tab groups come along","Close them in one go","Alarms for your notes"] and await p22.evaluate("document.querySelectorAll('#wn-list .wn-item').length")==5)
-        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22), str(errsw+errsu+errsk+e21+e22))
+        check("what's new: skipped 1.20 is merged in, newest first, at most 6", (await p22.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)"))[:4]==["Save your open tabs","Windows and tab groups come along","Close them in one go","Alarms for your notes"] and await p22.evaluate("document.querySelectorAll('#wn-list .wn-item').length")==6)
+        p23, e23 = await news_page("1.21.0", True, "1.22.0")
+        check("what's new 1.22: all six new things", await p23.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Format your notes","Dates and places in notes","More room to write","Open a whole folder","Recently closed tabs","Keyboard shortcuts"])
+        await p23.click("#wn-list .wn-item >> nth=0 >> .link-btn"); await p23.wait_for_timeout(600)
+        check("what's new 1.22: Show me opens a sample note, big, with the formatting help", await p23.evaluate("!document.querySelector('#nx-overlay').hidden && !document.querySelector('#nx-help').hidden && document.querySelectorAll('#nx-preview .md-check').length===3"))
+        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22 or e23), str(errsw+errsu+errsk+e21+e22+e23))
 
         await b.close()
     print(f"\n{sum(ok for _,ok in results)}/{len(results)} passed")

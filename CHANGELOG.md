@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.22.0
+- New: Markdown in notes. `# headings`, `**bold**`, `*italic*`, `~~struck out~~`, `` `code` ``, `- lists`, `1. numbered lists`, `[links](https://…)`, `> quotes` and `---` lines show formatted on the tile whenever you're not typing. Formatting is built as page elements, never as HTML, so nothing typed or pasted into a note can run. Ctrl+B and Ctrl+I add bold and italic while typing.
+- New: checklists. Start a line with `- [ ]` and tick it right on the tile (it doesn't open the note for typing); the corner shows "2 of 5 done", green when everything is done.
+- New: date and place tags. `[date: Friday 3pm]` shows as a chip with the day, time and "in 5 days", orange when it's within a day and red once it's overdue (greyed out on a ticked checklist item). Words like "Friday" and "tomorrow" are saved as the actual date when you finish typing, so the date doesn't move on. `[place: Costco, Tustin]` shows as a chip that opens Google Maps in a new tab. In Persian, تاریخ and مکان work too. Dates in the text don't set alarms; only the note's own time does.
+- New: a note's first place goes along as the location when you add it to Google Calendar, Outlook.com or a calendar file, and shows in its alarm notification. Text sent to calendars has the Markdown taken out, and a calendar file uses the note's own alarm. Imported calendar events with a location get a place chip.
+- New: more room for notes. New notes start wide, long notes scroll inside the tile, notes can be up to 8,000 characters, and the Expand button (top corner of a note, or right-click → Expand) opens a big editor: formatting buttons (bold, italic, heading, list, checklist, Insert date, Insert place), a Formatting cheat sheet, and the finished note beside what you type.
+- New: Open all. Right-click a folder → Open all (with the count) opens every site in it and its subfolders as tabs, or Open all in a new window. Sites in a folder twice open once. With more than 20, Start asks first.
+- New: Recently closed. Personalize → Widgets → Recently closed tabs shows the last tabs and windows you closed in the bottom bar; one click brings one back. Chrome asks for the sessions permission when you turn it on.
+- New: keyboard control. Arrow keys move between tiles (the down arrow from the search box goes to the results), Enter opens one, Esc goes back out of a folder. Hold Alt to see numbers on the first nine tiles and press Alt+1 to 9 to open them (Alt, so typing digits still searches, for example "2048").
+- New: What's new for 1.22.0 lists all of these, with a Show me that opens a sample checklist note, expanded, with the formatting help.
+- Fixed: the Save open tabs list and the expanded note's preview are no longer run through the Persian translator (a page called "Settings" could show up translated).
+
 ## 1.21.0
 - New: save your open tabs as tiles. + → Save open tabs lists the tabs in every window (this window first), with checkboxes; Chrome's own pages, private windows and pages open twice are left out, and tabs already on Start are marked and unticked. Save puts them in a new folder named after the date (rename it if you like), with a folder for each window and a folder for each Chrome tab group, in the group's name and color. Turn on "Close these tabs after saving" to close the saved tabs too. Undo removes the folder. From inside an open folder, the tabs are saved there.
 - Chrome asks for permission to see your tabs the first time; Metro Start reads them once and gives the permission back right away.

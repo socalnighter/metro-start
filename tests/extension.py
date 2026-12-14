@@ -26,7 +26,7 @@ async def alarm_tests(p):
     import json, shutil
     tmp=tempfile.mkdtemp(prefix="metro-start-alarms-"); ext=os.path.join(tmp,"ext")
     shutil.copytree(EXT, ext, ignore=shutil.ignore_patterns('.git','tests','*.zip'))
-    m=json.load(open(os.path.join(ext,"manifest.json"))); m["permissions"]+= ["alarms","notifications","tabs","tabGroups"]
+    m=json.load(open(os.path.join(ext,"manifest.json"))); m["permissions"]+= ["alarms","notifications","tabs","tabGroups","sessions"]
     json.dump(m, open(os.path.join(ext,"manifest.json"),"w"))
     ctx=await p.chromium.launch_persistent_context(os.path.join(tmp,"profile"), **LAUNCH, headless=True, viewport={"width":1440,"height":860},
         args=["--headless=new",f"--disable-extensions-except={ext}",f"--load-extension={ext}"])
@@ -80,6 +80,22 @@ async def alarm_tests(p):
     check("tabs (real Chrome): saved as a folder of tiles", f[1]==3 and f[2], f)
     left=await sw.evaluate("chrome.tabs.query({}).then(t=>t.map(x=>x.url).filter(u=>/example\\.(com|org)/.test(u)))")
     check("tabs (real Chrome): and the saved tabs are closed", left==[], left)
+    # 1.22: open all in a new window, then recently closed brings one back
+    await pg.evaluate("""tiles.push({id:'oa',type:'folder',title:'Work',color:'#2d89ef',size:'medium',children:[
+      {id:'oa1',type:'link',title:'A',url:'https://example.com/alpha',color:'#111',size:'medium',icon:{mode:'favicon'}},
+      {id:'oa2',type:'link',title:'B',url:'https://example.com/beta',color:'#111',size:'medium',icon:{mode:'favicon'}}]});commit()""")
+    nw=await sw.evaluate("chrome.windows.getAll().then(w=>w.length)")
+    await pg.evaluate("openAll(findTile('oa').tile,true)"); await asyncio.sleep(1.5)
+    urls=await sw.evaluate("chrome.windows.getAll({populate:true}).then(ws=>ws.flatMap(w=>w.tabs.map(t=>t.pendingUrl||t.url)).filter(u=>/example\\.com\\/(alpha|beta)/.test(u)))")
+    check("open all (real Chrome): a new window with the folder's sites", await sw.evaluate("chrome.windows.getAll().then(w=>w.length)")==nw+1 and len(urls)==2, urls)
+    await sw.evaluate("chrome.tabs.query({}).then(ts=>chrome.tabs.remove(ts.filter(t=>/example\\.com\\/alpha/.test(t.pendingUrl||t.url)).map(t=>t.id)))"); await asyncio.sleep(1)
+    await pg.bring_to_front()
+    await pg.evaluate("updateSetting(s=>{s.showClosed=true}); renderClosed()"); await asyncio.sleep(1)
+    rows=await pg.evaluate("[...document.querySelectorAll('#closed-list .up-title')].map(e=>e.textContent)")
+    check("recently closed (real Chrome): the closed tab is listed", any('alpha' in r for r in rows), rows)
+    await pg.click("#closed-list .closed-item >> nth=0"); await asyncio.sleep(1.2)
+    back=await sw.evaluate("chrome.tabs.query({}).then(ts=>ts.some(t=>/example\\.com\\/alpha/.test(t.pendingUrl||t.url)))")
+    check("recently closed (real Chrome): one click brings it back", back)
     check("no page errors (alarms)", not errs, errs)
     await ctx.close()
 

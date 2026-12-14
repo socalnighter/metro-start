@@ -12,6 +12,7 @@ A tile Start screen inspired by Windows 8 for Chrome's new tab page, with folder
 - **Folders, nested as deep as you like.** Folder tiles preview what's inside. Open a folder to see its path, jump back along it, or press Esc to go up one level.
 - **Drag and drop.** Move tiles anywhere, drop a tile onto the middle of a folder to file it, or drag it out of an open folder to move it up a level. Hold a tile over the middle of another tile for half a second to make a folder of the two. While you drag, a trash appears at the bottom: drop a tile on it to delete it (Undo brings it back).
 - **Notes.** A sticky-note tile you type into right on Start; it saves as you type, and search finds notes by their text. Web and email addresses become links. Give a note a time and it becomes a little calendar event: type "Dentist Friday 3pm" and Metro Start offers the time, the tile shows a calendar page with "Today · 3:00 PM · in 25 min", pick an alarm and Chrome rings it with Snooze and Done even when no new tab is open, and right-click → Add to calendar sends it to Google Calendar, Outlook.com or a calendar file. Notes can repeat (daily, weekly, monthly, yearly).
+- **Markdown, checklists, dates and places in notes.** Headings, bold, italic, lists, links, quotes and code show formatted on the tile. `- [ ]` makes a checklist you tick right on the tile ("2 of 5 done"). `[date: Friday 3pm]` becomes a date chip that turns orange when it's close and red when it's overdue; `[place: Costco, Tustin]` becomes a chip that opens the map, and goes along as the location when you add the note to your calendar. The Expand button opens a big editor with formatting buttons and the finished note beside it.
 - **Save open tabs.** + → Save open tabs turns the tabs in your windows into tiles in a new folder named after the date, with a folder per window and per Chrome tab group (name and color kept), and can close them for you. Chrome's permission to see tabs is used once and given back.
 - **Import calendar events.** + → Import calendar events turns the events in a calendar file into notes with their times and alarms (time zones, all-day and repeating events included), in a folder named after the calendar. Events that are over move to a Past events folder (or stay, or are deleted; your choice in Personalize). **Coming up** in the bottom bar lists the next 3 or 5.
 - **Bookmark import.** Pick whole bookmark folders or single sites. Tiles keep your bookmarks' order and folder structure, duplicates are skipped, bookmarks with long names get double-width tiles, and each tile gets a sharp icon from the site itself or the one Chrome saved. You can also replace everything on Start with your bookmarks while keeping your games. Undo reverses any import.
@@ -24,6 +25,9 @@ A tile Start screen inspired by Windows 8 for Chrome's new tab page, with folder
 - **Sync across your computers** (optional): tiles, folders, notes and settings follow you to every computer where you're signed in to Chrome, through Chrome's own sync. Pictures you upload stay on the computer you added them on.
 - **English and Persian (فارسی).** In Persian, menus and settings flow right to left and the clock uses the Persian calendar; the tile grid keeps its layout. Personalize → Language.
 - **Type to search.** Start typing anywhere to filter your tiles. Enter opens the first match; Shift+Enter searches the web.
+- **Keyboard control.** Arrow keys move between tiles, Enter opens one, Esc goes back out of a folder. Hold Alt to see numbers on the first nine tiles; Alt+1 to 9 opens them.
+- **Open all.** Right-click a folder → Open all opens every site in it as tabs, or all in a new window.
+- **Recently closed** (optional widget): the last tabs you closed, one click to bring one back.
 - **Personalize** fonts, tile size, animations, flip-on-open, clock format, units and more. Export and import a backup of everything.
 
 | Folders | Personalize |
@@ -67,6 +71,9 @@ To update, replace the folder with the new version and click the reload icon on 
 | `geolocation` | Weather for where you are. You can pick a city instead. |
 | `search` | Shift+Enter searches with your default search engine. |
 | `bookmarks` (optional) | Asked only when you import bookmarks. |
+| `alarms`, `notifications` (optional) | Asked the first time you give a note an alarm, so Chrome can ring it even when no new tab is open. |
+| `tabs`, `tabGroups` (optional) | Asked each time you use Save open tabs; read once and given back right after. |
+| `sessions` (optional) | Asked when you turn on the Recently closed tabs widget. |
 | Site access (optional) | Asked only when needed: for the sites you're importing (to fetch sharp icons, given back right after), and for the News and Markets widgets. |
 
 See [PRIVACY.md](PRIVACY.md) for what is sent where.

@@ -75,7 +75,8 @@ async function ring(alarm) {
   const day = Notes.dayLabel(n.when.at, loc, I18N.t);
   const when = n.when.allDay ? day : `${day} · ${Notes.timeLabel(n.when.at, loc, settings.clock24)}`;
   const rel = Notes.relative(n.when.at, n.when.allDay);
-  const text = String(n.text || '').split('\n').filter(l => l.trim()).slice(1, 3).join('\n');
+  const place = Notes.places(n.text || '')[0];
+  const text = [place ? `📍 ${place}` : '', ...Notes.plain(String(n.text || '')).split('\n').filter(l => l.trim()).slice(1, 3)].filter(Boolean).join('\n');
   chrome.notifications.create(PREFIX + id, {
     type: 'basic',
     iconUrl: 'icons/icon128.png',
