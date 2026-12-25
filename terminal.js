@@ -144,6 +144,7 @@ const Term = (() => {
     out.scrollTop = out.scrollHeight;
     return div;
   }
+  const toEnd = () => { out.scrollTop = out.scrollHeight; };
   const span = (cls, text) => { const s = document.createElement('span'); s.className = cls; s.textContent = text; return s; };
   const err = msg => line(span('term-err', msg));
   const dim = msg => line(span('term-dim', msg));
@@ -220,6 +221,7 @@ const Term = (() => {
     const row = line();
     row.classList.add('term-grid');
     for (const n of list) row.append(clickable(n, `${ICON[n.kind]} ${n.name}${n.kind === 'dir' ? '/' : ''}`));
+    toEnd();
   }
   async function listLong(list, numbered) {
     const width = Math.min(34, Math.max(...list.map(n => n.name.length + (n.kind === 'dir' ? 1 : 0))));
@@ -447,6 +449,7 @@ const Term = (() => {
       }
     } catch (e) { err(String(e && e.message || e)); }
     await showPrompt();
+    toEnd();
   }
   async function showPrompt() {
     const nodes = await here(false).catch(() => null);
@@ -454,22 +457,28 @@ const Term = (() => {
   }
 
   // ---------- Tab completion
+  // Everything after the command (and its -flags) is one name or path, as when it runs, so names with spaces
+  // complete without quotes or backslashes: "cd Work S" + Tab → "cd Work Stuff/"
+  const lower = x => String(x).toLowerCase().replace(/\s+/g, ' ');
   async function complete() {
     const v = input.value.slice(0, input.selectionStart);
     const after = input.value.slice(input.selectionStart);
-    const ws = words(v);
-    const endsSpace = /\s$/.test(v);
-    if (ws.length <= 1 && !endsSpace) { // a command
-      const m = COMMANDS.filter(c => c.startsWith((ws[0] || '').toLowerCase()));
-      if (m.length === 1) { input.value = m[0] + ' ' + after; return; }
-      if (m.length > 1) line(span('term-dim', m.join('  ')));
+    const m0 = /^(\s*)(\S*)$/.exec(v);
+    if (m0) { // still typing the command
+      const m = COMMANDS.filter(c => c.startsWith(m0[2].toLowerCase()));
+      if (m.length === 1) { input.value = m0[1] + m[0] + ' ' + after; caret(after); }
+      else if (m.length > 1) line(span('term-dim', m.join('  ')));
       return;
     }
-    const cmd = ws[0].toLowerCase();
-    const partial = endsSpace ? '' : ws[ws.length - 1];
-    const slash = partial.lastIndexOf('/');
-    const dirPart = slash >= 0 ? partial.slice(0, slash + 1) : '';
-    const stem = slash >= 0 ? partial.slice(slash + 1) : partial;
+    const m1 = /^(\s*(\S+)\s+(?:-[a-z]+\s+)*)(.*)$/i.exec(v);
+    if (!m1) return;
+    const cmd = m1[2].toLowerCase();
+    if (!['cd', 'ls', 'dir', 'll', 'tree', 'open', 'run', 'start', 'cat', 'less', 'more'].includes(cmd)) return;
+    const prefix = m1[1];
+    const typed = /["'\\]/.test(m1[3]) ? words(m1[3]).join(' ') : m1[3]; // quotes or backslashes typed by hand still work
+    const slash = typed.lastIndexOf('/');
+    const dirPart = slash >= 0 ? typed.slice(0, slash + 1) : '';
+    const stem = typed.slice(slash + 1);
     let list;
     try {
       const r = dirPart ? await resolve(dirPart, false) : { c: cwd };
@@ -478,24 +487,22 @@ const Term = (() => {
       list = nodes ? await nodes[nodes.length - 1].kids() : [];
     } catch { return; }
     if (cmd === 'cd' || cmd === 'tree') list = list.filter(n => n.kind === 'dir');
-    if (cmd === 'cat') list = list.filter(n => n.kind === 'dir' || n.kind === 'note');
-    const m = list.filter(n => norm(n.name).startsWith(norm(stem)));
-    if (!m.length) return;
-    const base = v.slice(0, v.length - partial.length);
-    if (m.length === 1) {
-      const n = m[0];
-      const full = dirPart + n.name + (n.kind === 'dir' ? '/' : '');
-      input.value = base + quoteForInput(full) + (n.kind === 'dir' ? '' : ' ') + after;
-    } else {
-      // the longest shared start, then the choices
-      let pre = m[0].name;
-      for (const n of m) while (!norm(n.name).startsWith(norm(pre))) pre = pre.slice(0, -1);
-      if (pre.length > stem.length) input.value = base + quoteForInput(dirPart + pre) + after;
-      else line(span('term-dim', m.map(n => n.name + (n.kind === 'dir' ? '/' : '')).join('   ')));
+    if (cmd === 'cat' || cmd === 'less' || cmd === 'more') list = list.filter(n => n.kind === 'dir' || n.kind === 'note');
+    const hits = list.filter(n => lower(n.name).startsWith(lower(stem)));
+    if (!hits.length) return;
+    if (hits.length === 1) {
+      const n = hits[0];
+      input.value = prefix + dirPart + n.name + (n.kind === 'dir' ? '/' : '') + after;
+      caret(after);
+      return;
     }
-    input.setSelectionRange(input.value.length - after.length, input.value.length - after.length);
+    // several: fill in what they share, or list them
+    let pre = hits[0].name;
+    for (const n of hits) while (pre && !lower(n.name).startsWith(lower(pre))) pre = pre.slice(0, -1);
+    if (pre.length > stem.length) { input.value = prefix + dirPart + pre + after; caret(after); }
+    else line(span('term-dim', hits.map(n => n.name + (n.kind === 'dir' ? '/' : '')).join('   ')));
   }
-  const quoteForInput = s => s.replace(/([\s"'\\])/g, '\\$1');
+  function caret(after) { const at = input.value.length - after.length; input.setSelectionRange(at, at); }
 
   // ---------- open and close
   async function open_(first) {

@@ -1043,6 +1043,20 @@ async def main():
         check("find: searches inside folders", any("Work Stuff/Jira" in o for o in out), out)
         out=await term("tree")
         check("tree: draws the folders", any("└──" in o or "├──" in o for o in out) and any("Jira" in o for o in out), out[:4])
+        # Tab with names that have spaces; long listings scroll to the end
+        await term("cd ~")
+        for typed, want in [("cd Work S", "cd Work Stuff/"), ('cd "Work S', "cd Work Stuff/"), ("cat work stuff/pl", "cat work stuff/Plan")]:
+            await pq.fill("#term-in", typed); await pq.press("#term-in", "Tab"); await pq.wait_for_timeout(150)
+            got=await pq.input_value("#term-in")
+            check(f"Tab with spaces: {typed!r}", got==want, got)
+        await pq.fill("#term-in", "cd Work S"); await pq.press("#term-in", "Tab"); await pq.press("#term-in", "Enter"); await pq.wait_for_timeout(250)
+        check("Tab then Enter goes into a folder with a space in its name", (await pq.text_content("#term-prompt")).strip()=="~/Work Stuff $")
+        await pq.evaluate("const f=findTile('tf').tile;for(let i=0;i<70;i++)f.children.push({id:'lk'+i,type:'link',title:'Long list '+i,url:'https://l'+i+'.example/',color:'#111',size:'medium',icon:{mode:'favicon'}});commit()")
+        for cmd in ["ls -l", "ls"]:
+            await term(cmd, 400)
+            check(f"long listing ({cmd}) scrolls to the end, inside the panel", await pq.evaluate("(()=>{const o=document.querySelector('#term-out');return o.scrollHeight>o.clientHeight && Math.abs(o.scrollTop+o.clientHeight-o.scrollHeight)<4 && o.getBoundingClientRect().bottom<=document.querySelector('#term').getBoundingClientRect().bottom+1})()"))
+        await pq.evaluate("const f=findTile('tf').tile;f.children=f.children.filter(c=>!c.id.startsWith('lk'));commit()")
+        await term("cd ~")
         out=await term("cd -")
         check("cd -: back to the last folder", (await pq.text_content("#term-prompt")).strip()=="~/Work Stuff $", out)
         # bookmarks

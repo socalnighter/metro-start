@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.23.1
+- Fixed: in the terminal, a long listing (ls, tree, help) ran off the bottom of the panel and couldn't be scrolled. The output area now scrolls and always shows the newest lines.
+- Fixed: Tab completion with folder names that have spaces. "cd Work S" + Tab completed the wrong word ("Social") and "cd Wo" + Tab left a stray backslash. Now everything after the command counts as one name, so "cd Work S" + Tab gives "cd Work Stuff/", without quotes or backslashes (typing them still works).
+
 ## 1.23.0
 - New: a terminal for Start and your bookmarks. Press ` (the key above Tab) or Ctrl+`, type > in the search box, or choose + → Terminal. `~` is Start and `/bookmarks` is your Chrome bookmarks (Chrome asks for the bookmarks permission the first time you go there).
   - `ls` (and `ls -l` with addresses and numbers), `cd` (with `..`, `~`, `-` and paths like `"Bookmarks bar/Dev"`), `pwd`, `tree`, `find`, `cat` for a note's text, `open` a site, note, game or news feed by name, part of a name or number (in a new tab; `-h` opens it in place of Start), `open .` for every site in a folder (`-w` in a new window; more than 20 asks for `-y`), `history`, `clear`, `help`, `exit`.
