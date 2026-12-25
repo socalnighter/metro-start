@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.23.0
+- New: a terminal for Start and your bookmarks. Press ` (the key above Tab) or Ctrl+`, type > in the search box, or choose + → Terminal. `~` is Start and `/bookmarks` is your Chrome bookmarks (Chrome asks for the bookmarks permission the first time you go there).
+  - `ls` (and `ls -l` with addresses and numbers), `cd` (with `..`, `~`, `-` and paths like `"Bookmarks bar/Dev"`), `pwd`, `tree`, `find`, `cat` for a note's text, `open` a site, note, game or news feed by name, part of a name or number (in a new tab; `-h` opens it in place of Start), `open .` for every site in a folder (`-w` in a new window; more than 20 asks for `-y`), `history`, `clear`, `help`, `exit`.
+  - Tab completes commands and names (twice lists the choices), ↑ and ↓ go through past commands (kept between visits), quotes and backslash-spaces work for names with spaces, mistyped commands get "did you mean…?", and names in a listing can be clicked.
+  - Read-only: `mkdir`, `rm`, `mv` and the like explain that the terminal only looks and opens. Nothing typed runs as code.
+- New: holiday extras in the terminal: `snow` (snow falls over Start; again to stop), `countdown` (a live countdown to the New Year) and `fortune` (a random Metro Start tip).
+- What's new for 1.23.0, and Persian translations for the terminal.
+
 ## 1.22.1
 - Fixed: the Expand button on a note sometimes needed two or three clicks. If you were typing in the note, the first click closed the typing box and redrew the tile, which lost the click. Now one click opens it, with what you typed.
 - New: lock a note (right-click → Lock note, or the Lock button in the expanded note). A locked note shows a padlock; clicking it ticks checklist items (anywhere on the item's line, not just the box) and opens links and places, but never starts typing. To edit it, use Expand or right-click → Unlock note.

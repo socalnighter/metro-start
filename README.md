@@ -26,6 +26,7 @@ A tile Start screen inspired by Windows 8 for Chrome's new tab page, with folder
 - **English and Persian (فارسی).** In Persian, menus and settings flow right to left and the clock uses the Persian calendar; the tile grid keeps its layout. Personalize → Language.
 - **Type to search.** Start typing anywhere to filter your tiles. Enter opens the first match; Shift+Enter searches the web.
 - **Keyboard control.** Arrow keys move between tiles, Enter opens one, Esc goes back out of a folder. Hold Alt to see numbers on the first nine tiles; Alt+1 to 9 opens them.
+- **Terminal.** Press ` (or + → Terminal) for shell commands over Start (`~`) and your Chrome bookmarks (`/bookmarks`): `ls`, `cd`, `tree`, `find`, `cat`, `open` (a site, note or game; `open .` for a whole folder), with Tab completion and history. Read-only. Try `snow`, `countdown` and `fortune` too.
 - **Open all.** Right-click a folder → Open all opens every site in it as tabs, or all in a new window.
 - **Recently closed** (optional widget): the last tabs you closed, one click to bring one back.
 - **Personalize** fonts, tile size, animations, flip-on-open, clock format, units and more. Export and import a backup of everything.
@@ -70,7 +71,7 @@ To update, replace the folder with the new version and click the reload icon on 
 | `favicon` | Falls back to Chrome's saved site icons. |
 | `geolocation` | Weather for where you are. You can pick a city instead. |
 | `search` | Shift+Enter searches with your default search engine. |
-| `bookmarks` (optional) | Asked only when you import bookmarks. |
+| `bookmarks` (optional) | Asked only when you import bookmarks or go to `/bookmarks` in the terminal. |
 | `alarms`, `notifications` (optional) | Asked the first time you give a note an alarm, so Chrome can ring it even when no new tab is open. |
 | `tabs`, `tabGroups` (optional) | Asked each time you use Save open tabs; read once and given back right after. |
 | `sessions` (optional) | Asked when you turn on the Recently closed tabs widget. |

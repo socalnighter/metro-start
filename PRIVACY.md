@@ -34,10 +34,14 @@ When you give a note an alarm, Metro Start's background script asks Chrome (`chr
 
 When you use **Save open tabs**, Metro Start asks Chrome for permission to see your tabs (`tabs`, `tabGroups`), reads the addresses and titles of the tabs in your normal windows once, and gives the permission back right away. The tabs you choose are saved as tiles on your computer like any other tile; nothing is sent anywhere. Private (Incognito) windows are never read.
 
+## Terminal
+
+The terminal reads your tiles, and, if you go to `/bookmarks` and allow it, your Chrome bookmarks, to list and open them. It only reads; it never changes or sends them anywhere. Your past commands are kept on this computer so ↑ can bring them back.
+
 ## Recently closed
 
 If you turn on the **Recently closed tabs** widget, Metro Start asks Chrome for the `sessions` permission and reads the titles and addresses of the last few tabs and windows you closed, to list them at the bottom of Start. They are only shown, never stored or sent anywhere.
 
 ## Permissions
 
-The bookmarks, tabs, tab groups, sessions, alarms and notifications permissions and site access for imports and widgets are optional. Chrome asks for them only when you use those features (alarms and notifications the first time you set an alarm; tabs and tab groups each time you save your open tabs, given back right after; sessions when you turn on Recently closed tabs), and site access for icon fetching is given back as soon as the import finishes. You can review or remove permissions at any time in `chrome://extensions`.
+The bookmarks, tabs, tab groups, sessions, alarms and notifications permissions and site access for imports and widgets are optional. Chrome asks for them only when you use those features (bookmarks when you import bookmarks or open them in the terminal; alarms and notifications the first time you set an alarm; tabs and tab groups each time you save your open tabs, given back right after; sessions when you turn on Recently closed tabs), and site access for icon fetching is given back as soon as the import finishes. You can review or remove permissions at any time in `chrome://extensions`.

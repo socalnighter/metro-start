@@ -1626,3 +1626,40 @@ body.no-anim *, body.no-anim *::before { animation: none !important; transition:
 [dir="rtl"] .ctx-arrow { transform: scaleX(-1); }
 [dir="rtl"] .group-title, [dir="rtl"] .tile-label, [dir="rtl"] .note-text { unicode-bidi: plaintext; }
 [dir="rtl"] .ctx-item { text-align: right; }
+
+/* ---- terminal */
+.term {
+  position: fixed; left: 50%; bottom: 0; z-index: 60;
+  width: min(980px, calc(100vw - 24px)); height: min(46vh, 460px);
+  display: flex; flex-direction: column;
+  background: rgba(12, 12, 14, .94); color: #e8e8e8; backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, .14); border-bottom: 0; box-shadow: 0 -8px 40px rgba(0, 0, 0, .45);
+  font: 14px/1.5 ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+  transform: translate(-50%, 102%); transition: transform .2s cubic-bezier(.1, .9, .2, 1);
+}
+.term.show { transform: translate(-50%, 0); }
+.term-bar { display: flex; align-items: center; padding: 6px 10px 6px 14px; background: rgba(255, 255, 255, .06); font-size: 12px; letter-spacing: .05em; text-transform: uppercase; opacity: .85; }
+.term-bar-title { flex: 1; }
+.term-x { background: none; border: 0; color: inherit; font-size: 14px; cursor: pointer; padding: 2px 6px; }
+.term-x:hover { background: rgba(255, 255, 255, .12); }
+.term-out { flex: 1; overflow-y: auto; padding: 10px 14px 4px; white-space: pre-wrap; word-break: break-word; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .3) transparent; }
+.term-line { min-height: 1.5em; }
+.term-grid { display: flex; flex-wrap: wrap; gap: 2px 22px; }
+.term-input { display: flex; align-items: center; gap: 8px; padding: 6px 14px 12px; }
+.term-ps { color: #6ee26e; white-space: nowrap; }
+.term-input .term-ps { flex: none; }
+#term-in { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: #fff; font: inherit; caret-color: #6ee26e; }
+.term-item { cursor: pointer; }
+.term-item:hover { text-decoration: underline; }
+.term-dir { color: #6cb6ff; font-weight: 600; }
+.term-link { color: #f0f0f0; }
+.term-note { color: #ffd36e; }
+.term-feed { color: #ff9e6e; }
+.term-game { color: #c49bff; }
+.term-dim { color: #9a9a9a; }
+.term-num { color: #7a7a7a; }
+.term-err { color: #ff7b72; }
+.term-cmd { color: #6ee26e; }
+.term-title { color: #fff; font-weight: 700; }
+@media (prefers-reduced-motion: reduce) { .term { transition: none; } }
+#snow { position: fixed; inset: 0; z-index: 55; pointer-events: none; }

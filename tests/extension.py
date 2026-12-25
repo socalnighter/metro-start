@@ -26,7 +26,7 @@ async def alarm_tests(p):
     import json, shutil
     tmp=tempfile.mkdtemp(prefix="metro-start-alarms-"); ext=os.path.join(tmp,"ext")
     shutil.copytree(EXT, ext, ignore=shutil.ignore_patterns('.git','tests','*.zip'))
-    m=json.load(open(os.path.join(ext,"manifest.json"))); m["permissions"]+= ["alarms","notifications","tabs","tabGroups","sessions"]
+    m=json.load(open(os.path.join(ext,"manifest.json"))); m["permissions"]+= ["alarms","notifications","tabs","tabGroups","sessions","bookmarks"]
     json.dump(m, open(os.path.join(ext,"manifest.json"),"w"))
     ctx=await p.chromium.launch_persistent_context(os.path.join(tmp,"profile"), **LAUNCH, headless=True, viewport={"width":1440,"height":860},
         args=["--headless=new",f"--disable-extensions-except={ext}",f"--load-extension={ext}"])
@@ -96,6 +96,21 @@ async def alarm_tests(p):
     await pg.click("#closed-list .closed-item >> nth=0"); await asyncio.sleep(1.2)
     back=await sw.evaluate("chrome.tabs.query({}).then(ts=>ts.some(t=>/example\\.com\\/alpha/.test(t.pendingUrl||t.url)))")
     check("recently closed (real Chrome): one click brings it back", back)
+    # 1.23: the terminal, with real Chrome bookmarks
+    await sw.evaluate("""(async()=>{const f=await chrome.bookmarks.create({parentId:'1',title:'Dev Links'});await chrome.bookmarks.create({parentId:f.id,title:'Example Docs',url:'https://example.com/docs'});})()""")
+    await pg.bring_to_front()
+    await pg.evaluate("Term.open()"); await asyncio.sleep(0.4)
+    for c in ['cd /bookmarks', 'cd "Bookmarks bar/Dev Links"']:
+        await pg.fill("#term-in", c); await pg.press("#term-in", "Enter"); await asyncio.sleep(0.4)
+    prompt=(await pg.text_content("#term-prompt")).strip()
+    check("terminal (real Chrome): cd into a bookmarks folder", prompt.startswith("/bookmarks/") and prompt.endswith("/Dev Links $"), prompt)
+    await pg.fill("#term-in", "ls -l"); await pg.press("#term-in", "Enter"); await asyncio.sleep(0.4)
+    txt=await pg.text_content("#term-out")
+    check("terminal (real Chrome): ls shows the bookmark and its address", "Example Docs" in txt and "https://example.com/docs" in txt)
+    n=await sw.evaluate("chrome.tabs.query({}).then(t=>t.length)")
+    await pg.fill("#term-in", "open example"); await pg.press("#term-in", "Enter"); await asyncio.sleep(1)
+    check("terminal (real Chrome): open opens it in a new tab", await sw.evaluate("chrome.tabs.query({}).then(t=>t.length)")==n+1)
+    await pg.bring_to_front(); await pg.evaluate("Term.close()")
     check("no page errors (alarms)", not errs, errs)
     await ctx.close()
 

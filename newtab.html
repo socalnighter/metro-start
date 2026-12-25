@@ -221,6 +221,13 @@
     </div>
   </div>
 
+  <!-- Terminal: shell commands for Start and your bookmarks (read-only) -->
+  <section id="term" class="term" dir="ltr" aria-label="Terminal" hidden>
+    <div class="term-bar"><span class="term-bar-title">Terminal</span><button type="button" class="term-x" id="term-close" aria-label="Close the terminal" title="Close (Esc)">✕</button></div>
+    <div id="term-out" class="term-out" role="log" aria-live="polite"></div>
+    <div class="term-input"><label id="term-prompt" class="term-ps" for="term-in">~ $</label><input id="term-in" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Command"></div>
+  </section>
+
   <!-- A note, expanded: lots of room to write, with the formatted note beside it -->
   <div id="nx-overlay" class="overlay" hidden>
     <div class="band nx-band" role="dialog" aria-modal="true" aria-label="Note">
@@ -487,5 +494,6 @@
   <script src="games/catnap.js"></script>
   <script src="games/pairs.js"></script>
   <script src="app.js"></script>
+  <script src="terminal.js"></script>
 </body>
 </html>

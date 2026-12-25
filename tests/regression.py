@@ -979,6 +979,125 @@ async def main():
         check("keyboard: typing still searches (digits too)", await pm.input_value("#search")=="2048")
         check("no page errors (1.22)", not errsm, str(errsm))
 
+        # ---- 1.23: terminal
+        STUB23="""window.__opened=[];window.__windows=[];window.__bmAllowed=false;
+          chrome.tabs={create:async o=>{__opened.push(o.url)},remove:async()=>{}};
+          chrome.windows={create:async o=>{__windows.push(o.url)}};
+          chrome.permissions.contains=async p=>p.permissions&&p.permissions.includes('bookmarks')?__bmAllowed:true;
+          const _req=chrome.permissions.request;chrome.permissions.request=async p=>{if(p.permissions&&p.permissions.includes('bookmarks'))__bmAllowed=true;return _req(p)};
+          chrome.bookmarks={getTree:async()=>[{id:'0',title:'',children:[
+            {id:'1',title:'Bookmarks bar',children:[{id:'11',title:'Dev',children:[{id:'111',url:'https://github.com/',title:'GitHub'},{id:'112',url:'https://developer.mozilla.org/',title:'MDN Web Docs'}]},{id:'12',url:'https://news.ycombinator.com/',title:'Hacker News'}]},
+            {id:'2',title:'Other bookmarks',children:[{id:'21',url:'https://example.org/recipes',title:'Recipes'}]}]}]};"""
+        pq=await b.new_page(viewport={"width":1440,"height":860}); errsq=[]
+        pq.on("pageerror", lambda e: errsq.append(str(e)))
+        await pq.add_init_script(INIT+STUB23); await pq.route("**/*", route); await pq.goto(URL); await pq.wait_for_timeout(1200)
+        async def term(cmd, wait=250):
+            n=await pq.evaluate("document.querySelectorAll('#term-out .term-line').length")
+            await pq.fill("#term-in", cmd); await pq.press("#term-in","Enter"); await pq.wait_for_timeout(wait)
+            return await pq.evaluate(f"[...document.querySelectorAll('#term-out .term-line')].slice({n}+1).map(e=>e.textContent)")
+        await pq.evaluate("document.activeElement.blur()")
+        await pq.keyboard.press("Backquote"); await pq.wait_for_timeout(350)
+        check("terminal: ` opens it, ready to type", await pq.evaluate("!document.querySelector('#term').hidden && document.activeElement.id==='term-in'"))
+        check("terminal: the prompt starts at ~ (Start)", (await pq.text_content("#term-prompt")).strip()=="~ $")
+        out=await term("ls")
+        check("ls: lists Start's tiles and folders", any("Games/" in o and "Wikipedia" in o for o in out), out)
+        out=await term("cd games")
+        check("cd: any case works", (await pq.text_content("#term-prompt")).strip()=="~/Games $", await pq.text_content("#term-prompt"))
+        out=await term("ls -l")
+        check("ls -l: numbered", out[0].strip().startswith("1") and "Solitaire" in out[0], out[:2])
+        await term("cd ..")
+        await pq.fill("#term-in","cd ga"); await pq.press("#term-in","Tab"); await pq.wait_for_timeout(200)
+        check("Tab completes a folder name", await pq.input_value("#term-in")=="cd Games/", await pq.input_value("#term-in"))
+        await pq.fill("#term-in","")
+        await pq.fill("#term-in","l"); await pq.press("#term-in","Tab"); await pq.wait_for_timeout(150)
+        check("Tab completes a command", await pq.input_value("#term-in")=="ls ")
+        await pq.fill("#term-in","")
+        out=await term("cd Nope")
+        check("cd: a clear message when there's no such folder", "No such folder or item: Nope" in out[0], out)
+        out=await term("cd Wikipedia")
+        check("cd: a site isn't a folder, with a hint", "Not a folder: Wikipedia" in out[0] and "open Wikipedia" in out[0], out)
+        await pq.evaluate("window.__popups=[];window.open=(u,t)=>{__popups.push(u)}")
+        out=await term("open wiki")
+        check("open: opens a site by part of its name, in a new tab so the terminal stays", "Opening Wikipedia" in out[0] and (await pq.evaluate("location.href")).startswith("file:") and any(u and u.startswith("https://www.wikipedia.org") for u in await pq.evaluate("__popups")), (out, await pq.evaluate("__popups")))
+        await pq.evaluate("""tiles.push({id:'tf',type:'folder',title:'Work Stuff',color:'#2d89ef',size:'medium',children:[
+          {id:'tf1',type:'link',title:'Jira',url:'https://jira.example/',color:'#111',size:'medium',icon:{mode:'favicon'}},
+          {id:'tf2',type:'link',title:'Wiki',url:'https://wiki.example/',color:'#111',size:'medium',icon:{mode:'favicon'}},
+          {id:'tf3',type:'note',title:'Note',text:'# Plan\\n- [ ] **ship** it',color:'#e3a21a',size:'wide'}]});commit()""")
+        await pq.wait_for_timeout(200)
+        out=await term('cd "Work Stuff"')
+        check("cd: quoted names with spaces", (await pq.text_content("#term-prompt")).strip()=="~/Work Stuff $")
+        await term("cd ~"); out=await term("cd Work\\ Stuff")
+        check("cd: backslash-space works too", (await pq.text_content("#term-prompt")).strip()=="~/Work Stuff $")
+        out=await term("open 1")
+        check("open: by number", "https://jira.example/" in await pq.evaluate("__popups"), out)
+        await pq.evaluate("__opened.length=0")
+        out=await term("open .")
+        check("open .: every site in the folder", await pq.evaluate("__opened")==["https://jira.example/","https://wiki.example/"] and "Opening 2 sites" in out[0], (out, await pq.evaluate("__opened")))
+        out=await term("open -w .")
+        check("open -w .: in a new window", await pq.evaluate("__windows")==[["https://jira.example/","https://wiki.example/"]])
+        out=await term("cat plan")
+        check("cat: shows a note's text without the Markdown", out[:2]==["Plan","☐ ship it"], out)
+        out=await term("pwd")
+        check("pwd", out==["~/Work Stuff"], out)
+        await term("cd ~"); out=await term("find jira")
+        check("find: searches inside folders", any("Work Stuff/Jira" in o for o in out), out)
+        out=await term("tree")
+        check("tree: draws the folders", any("└──" in o or "├──" in o for o in out) and any("Jira" in o for o in out), out[:4])
+        out=await term("cd -")
+        check("cd -: back to the last folder", (await pq.text_content("#term-prompt")).strip()=="~/Work Stuff $", out)
+        # bookmarks
+        out=await term("cd /bookmarks", 400)
+        check("bookmarks: asks Chrome for permission the first time", await pq.evaluate("__bmAllowed===true"))
+        check("bookmarks: then goes in", (await pq.text_content("#term-prompt")).strip()=="/bookmarks $", await pq.text_content("#term-prompt"))
+        out=await term("ls")
+        check("bookmarks: lists Chrome's bookmark folders", any("Bookmarks bar/" in o and "Other bookmarks/" in o for o in out), out)
+        out=await term('cd "bookmarks bar/dev"')
+        check("bookmarks: a path through folders", (await pq.text_content("#term-prompt")).strip()=="/bookmarks/Bookmarks bar/Dev $")
+        await pq.evaluate("__opened.length=0")
+        out=await term("open mdn")
+        check("bookmarks: open a bookmark", "https://developer.mozilla.org/" in await pq.evaluate("__popups") and "Opening MDN Web Docs" in out[0], out)
+        out=await term("cd ../../..")
+        check("cd ..: past the top goes to /, which holds Start and bookmarks", (await pq.text_content("#term-prompt")).strip()=="/ $")
+        out=await term("ls")
+        check("/: start and bookmarks", any("start/" in o and "bookmarks/" in o for o in out), out)
+        await term("cd ~")
+        # read-only and unknown commands
+        out=await term("rm -r Games")
+        check("read-only: rm doesn't change anything", "only looks and opens" in out[0] and await pq.evaluate("tiles.some(t=>t.type==='folder'&&t.title==='Games')"), out)
+        out=await term("lss")
+        check("unknown command: did you mean", "command not found" in out[0] and "did you mean ls" in out[0], out)
+        # history
+        await pq.press("#term-in","ArrowUp")
+        check("history: ↑ brings back the last command", await pq.input_value("#term-in")=="lss")
+        await pq.press("#term-in","ArrowUp")
+        check("history: and the one before", await pq.input_value("#term-in")=="rm -r Games")
+        await pq.press("#term-in","ArrowDown"); await pq.press("#term-in","ArrowDown")
+        check("history: ↓ back to an empty line", await pq.input_value("#term-in")=="")
+        check("history: kept for next time", "lss" in await pq.evaluate("JSON.parse(localStorage.getItem('metro:termHistory'))"))
+        # holiday extras
+        out=await term("snow")
+        check("snow: snow falls over Start", await pq.evaluate("!!document.querySelector('#snow')"))
+        out=await term("snow")
+        check("snow: again to stop it", not await pq.evaluate("!!document.querySelector('#snow')"))
+        out=await term("countdown", 1300)
+        check("countdown: to the New Year", ("until" in out[0] and ":" in out[0]) or "Happy New Year" in out[0], out)
+        out=await term("fortune")
+        check("fortune: a tip", out[0].startswith("🥠 "), out)
+        out=await term("help")
+        check("help: lists the commands", any(o.startswith("ls [-l]") for o in out) and any("snow, countdown, fortune" in o for o in out), out[:3])
+        # opening and closing
+        await pq.press("#term-in","Escape"); await pq.wait_for_timeout(350)
+        check("Esc closes the terminal", await pq.evaluate("document.querySelector('#term').hidden"))
+        await pq.click("#search"); await pq.keyboard.type(">"); await pq.wait_for_timeout(350)
+        check("> in the search box opens it", await pq.evaluate("!document.querySelector('#term').hidden") and await pq.input_value("#search")=="")
+        await term("exit", 350)
+        check("exit closes it", await pq.evaluate("document.querySelector('#term').hidden"))
+        items=await pq.evaluate("(()=>{addMenu(100,100,null);const r=[...document.querySelectorAll('#ctx .ctx-item')].map(e=>e.textContent);hideMenu();return r})()")
+        check("terminal: in the + menu", "Terminal" in items, items)
+        await pq.evaluate("document.activeElement.blur()"); await pq.keyboard.type("wiki"); await pq.wait_for_timeout(200)
+        check("terminal: closed, typing still searches", await pq.input_value("#search")=="wiki")
+        check("no page errors (terminal)", not errsq, str(errsq))
+
         # ---- 1.21: save open tabs
         TABS_STUB="""window.__removed=[];window.__permRemoved=[];chrome.permissions.remove=async p=>{__permRemoved.push(p);return true};
           chrome.windows={getCurrent:async()=>({id:1}),getAll:async()=>[
@@ -1064,7 +1183,11 @@ async def main():
         check("what's new 1.22: all six new things", await p23.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Format your notes","Dates and places in notes","More room to write","Open a whole folder","Recently closed tabs","Keyboard shortcuts"])
         await p23.click("#wn-list .wn-item >> nth=0 >> .link-btn"); await p23.wait_for_timeout(600)
         check("what's new 1.22: Show me opens a sample note, big, with the formatting help", await p23.evaluate("!document.querySelector('#nx-overlay').hidden && !document.querySelector('#nx-help').hidden && document.querySelectorAll('#nx-preview .md-check').length===3"))
-        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22 or e23), str(errsw+errsu+errsk+e21+e22+e23))
+        p24, e24 = await news_page("1.22.1", True, "1.23.0")
+        check("what's new 1.23: the terminal and the holiday extras", await p24.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Type commands for your tiles and bookmarks","Holiday extras in the terminal"])
+        await p24.click("#wn-list .wn-item >> nth=0 >> .link-btn"); await p24.wait_for_timeout(700)
+        check("what's new 1.23: Show me opens the terminal with help", await p24.evaluate("!document.querySelector('#term').hidden && document.querySelector('#term-out').textContent.includes('ls [-l]')"))
+        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22 or e23 or e24), str(errsw+errsu+errsk+e21+e22+e23+e24))
 
         await b.close()
     print(f"\n{sum(ok for _,ok in results)}/{len(results)} passed")

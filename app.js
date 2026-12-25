@@ -1942,6 +1942,7 @@ function addMenu(x, y, parentId = null) {
     { label: 'Add a news feed', sub: feedMenuItems(parentId) },
     { label: 'Add a game', sub: gameItems(parentId) },
     { label: 'Save open tabs', action: () => openTabsImport(parentId) },
+    ...(parentId ? [] : [{ label: 'Terminal', action: () => Term.open() }]),
     ...(parentId ? openAllItems(findTile(parentId) && findTile(parentId).tile) : []),
     ...(parentId ? [] : [{ label: 'Import bookmarks…', action: openBookmarkImport }]),
     '-',
@@ -3629,6 +3630,8 @@ let noteMinute = -1;
 // ---- What's new: shown once on each computer after an update that has news (versions you skipped are merged),
 // and a short welcome on a new install. Personalize has a link to see it again.
 const ICONS = {
+  term: '<rect x="2.5" y="4.5" width="19" height="15" rx="1.5"/><path d="M6.5 9.5l3 2.5-3 2.5M12 15h5"/>',
+  snow: '<path d="M12 2v20M4.2 6.5l15.6 11M4.2 17.5l15.6-11M9.5 3.5 12 6l2.5-2.5M9.5 20.5 12 18l2.5 2.5"/>',
   expand: '<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>',
   folderOpen: '<path d="M3 7.5V18a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-8l-2-2.5H4a1 1 0 0 0-1 1z"/><path d="M10 12.5h6M13.5 10l2.5 2.5-2.5 2.5"/>',
   restore: '<path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4"/><path d="M12 8v4l2.5 1.5"/>',
@@ -3646,6 +3649,10 @@ const ICONS = {
   note: '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 12h8M8 16h5"/>',
 };
 const NEWS = [
+  { v: '1.23.0', items: [
+    { icon: 'term', color: '#1d1d1d', title: 'Type commands for your tiles and bookmarks', text: 'Press ` (the key above Tab) or select + and then Terminal. Use ls to list, cd to go into folders, including /bookmarks for your Chrome bookmarks, and open to open a site. Tab completes names; ↑ brings back past commands.', show: () => Term.open('help') },
+    { icon: 'snow', color: '#2d89ef', title: 'Holiday extras in the terminal', text: 'Type snow for falling snow over Start, countdown for a live countdown to the New Year, and fortune for a tip. Happy holidays!', show: () => Term.open('snow') },
+  ] },
   { v: '1.22.1', items: [
     { icon: 'note', color: '#e3a21a', title: 'Format your notes', text: 'Notes understand Markdown: # headings, **bold**, *italic*, lists and links. Start a line with - [ ] for a checklist you can tick right on the tile, with “2 of 5 done” in the corner.', show: () => showMdDemo(true) },
     { icon: 'calendar', color: '#e51400', title: 'Dates and places in notes', text: 'Type [date: Friday 3pm] for a date that turns orange when it’s close and red when it’s overdue, or [place: Costco, Tustin] for a link to the map. A note’s first place goes along when you add it to your calendar.' },
@@ -4306,6 +4313,12 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (gameSession) return;
+  // the terminal: ` or Ctrl+` (or > in the search box)
+  if (e.key === '`' && !e.altKey && !e.metaKey && !(e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) && !overlayOpen()) {
+    e.preventDefault();
+    if (Term.isOpen()) Term.close(); else Term.open();
+    return;
+  }
   if (keyNav(e)) return;
   // Like Windows 8: just start typing on Start to search
   if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
@@ -4379,6 +4392,15 @@ function keyNav(e) {
 }
 document.addEventListener('keyup', e => { if (e.key === 'Alt') showKeys(false); });
 window.addEventListener('blur', () => showKeys(false));
+// > in the search box opens the terminal (anything typed after it runs there)
+searchInput.addEventListener('input', () => {
+  const v = searchInput.value;
+  if (!v.startsWith('>')) return;
+  searchInput.value = '';
+  searchInput.dispatchEvent(new Event('input'));
+  searchInput.blur();
+  Term.open(v.slice(1).trim() || undefined);
+});
 // from the search box, the down arrow goes to the results
 searchInput.addEventListener('keydown', e => { if (e.key === 'ArrowDown') { const first = navTiles()[0]; if (first) { e.preventDefault(); focusTile(first); } } });
 window.addEventListener('blur', hideMenu);
