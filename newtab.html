@@ -55,6 +55,7 @@
         </span>
         <span class="cycle-dots" id="weather-dots" aria-hidden="true" hidden></span>
       </button>
+      <section class="widget music-mini" id="music-mini" aria-label="Music" hidden></section>
       <section class="widget" id="upcoming-widget" aria-label="Coming up" hidden>
         <div class="widget-head"><span>Coming up</span><span class="widget-sub" id="upcoming-sub"></span></div>
         <ul class="widget-list upcoming-list" id="upcoming-list"></ul>
@@ -219,6 +220,15 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- Music: your songs and internet radio, Zune style -->
+  <div id="music-overlay" class="overlay music" dir="ltr" role="dialog" aria-modal="true" aria-label="Music" hidden>
+    <div class="mu-lib">
+      <div class="mu-body"></div>
+      <div class="mu-bar" hidden></div>
+    </div>
+    <div class="mu-now" hidden></div>
   </div>
 
   <!-- Terminal: shell commands for Start and your bookmarks (read-only) -->
@@ -473,6 +483,9 @@
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script src="store.js"></script>
+  <script src="music-tags.js"></script>
+  <script src="music-db.js"></script>
+  <script src="music.js"></script>
   <script src="i18n.js"></script>
   <script src="weather.js"></script>
   <script src="widgets.js"></script>

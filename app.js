@@ -284,6 +284,7 @@ function sanitizeTile(t, depth = 0) {
     const children = (Array.isArray(t.children) ? t.children : []).map(c => sanitizeTile(c, depth + 1)).filter(Boolean);
     return { ...base, type: 'folder', title: base.title || 'Folder', children, ...(t.pastEvents ? { pastEvents: true } : {}) };
   }
+  if (t.type === 'music') return { ...base, type: 'music', title: base.title || 'Music' };
   if (t.type === 'game') {
     const g = Games.LIST[t.game];
     return g ? { ...base, type: 'game', game: t.game, title: base.title || g.title } : null;
@@ -618,6 +619,7 @@ function folderPreview(f) {
   for (const c of kids) {
     wrap.append(h('div', { class: 'mini' + (c.type === 'folder' ? ' mini-folder' : ''), style: { background: c.color } },
       c.type === 'folder' ? h('span', { class: 'mini-glyph', html: FOLDER_GLYPH })
+        : c.type === 'music' ? h('span', { class: 'mini-glyph mini-music', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>' })
         : c.type === 'game' ? (c.game === '2048' ? h('span', { class: 'mini-2048' }, '2048') : h('span', { class: 'mini-glyph', html: Games.GLYPHS[c.game] || '' }))
           : c.type === 'note' ? (c.when ? calPage(c.when.at) : h('span', { class: 'mini-glyph' + (lightColor(c.color) ? ' on-light' : ''), html: NOTE_ICON }))
             : tileIcon(c)));
@@ -1094,6 +1096,7 @@ function resumeNote(sel) {
 function tileEl(t, { draggable = true, preview = false } = {}) {
   if (t.type === 'note') return noteTileEl(t, { draggable, preview });
   if (t.type === 'feed') return feedTileEl(t, { draggable, preview });
+  if (t.type === 'music') return Music.tileEl(t, { draggable, preview });
   const isFolder = t.type === 'folder';
   const isGame = t.type === 'game';
   const isButton = (isFolder || isGame) && !preview;
@@ -1489,6 +1492,7 @@ function bindTileEvents(container, getFolderId) {
     const t = f.tile;
     if (t.type === 'folder') { e.preventDefault(); flipThen(el, t, () => openFolder(t.id)); return; }
     if (t.type === 'game') { e.preventDefault(); flipThen(el, t, () => openGame(t.game)); return; }
+    if (t.type === 'music') { Music.onTileClick(e, t, el); return; }
     if (t.type === 'note') {
       e.preventDefault();
       if (e.target.closest('.note-expand')) { e.stopPropagation(); expandNote(t.id); return; }
@@ -1943,6 +1947,10 @@ function addMenu(x, y, parentId = null) {
     { label: 'Add a game', sub: gameItems(parentId) },
     { label: 'Save open tabs', action: () => openTabsImport(parentId) },
     ...(parentId ? [] : [{ label: 'Terminal', action: () => Term.open() }]),
+    { label: 'Music', action: () => {
+      if (!everyTile().some(x => x.tile.type === 'music')) { const parent = findFolder(parentId); (parent ? parent.children : tiles).push({ id: uid(), type: 'music', title: 'Music', color: '#101010', size: 'large' }); commit(); }
+      Music.openPlayer();
+    } },
     ...(parentId ? openAllItems(findTile(parentId) && findTile(parentId).tile) : []),
     ...(parentId ? [] : [{ label: 'Import bookmarks…', action: openBookmarkImport }]),
     '-',
@@ -1998,6 +2006,7 @@ function tileMenu(e, folderId) {
     items.push(...openAllItems(t));
   }
   else if (t.type === 'game') items.push({ label: 'Play', action: () => openGame(t.game) });
+  else if (t.type === 'music') items.push(...Music.tileMenuItems(t));
   else if (t.type === 'note') {
     items.push({ label: 'Edit note', action: () => editNote(t.id) });
     items.push({ label: 'Expand', action: () => expandNote(t.id) });
@@ -2035,7 +2044,7 @@ function tileMenu(e, folderId) {
     items.push({ label: 'Open site', action: () => openUrl(feedHome(t), false) });
   }
   else items.push({ label: 'Open in new tab', action: () => openUrl(t.url, true) });
-  items.push({ label: 'Edit…', action: () => openEditor({ tile: t }) });
+  if (t.type !== 'music') items.push({ label: 'Edit…', action: () => openEditor({ tile: t }) });
   items.push({ sizes: true, current: t.size, onPick: s => { t.size = s; const sp = (f.parent ? folderSpots : lastSpots).get(t.id); if (sp) placeTileAt(t.id, { g: sp.group, c: sp.col, r: sp.row }); else commit(); } });
   const up = f.parent ? findTile(f.parent.id).parent : null;
   if (f.parent) items.push({ label: up ? `Move up to “${up.title}”` : 'Move out of folder', action: () => moveTile(t.id, up ? up.id : null) });
@@ -3630,6 +3639,8 @@ let noteMinute = -1;
 // ---- What's new: shown once on each computer after an update that has news (versions you skipped are merged),
 // and a short welcome on a new install. Personalize has a link to see it again.
 const ICONS = {
+  music: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+  radio: '<circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5"/>',
   term: '<rect x="2.5" y="4.5" width="19" height="15" rx="1.5"/><path d="M6.5 9.5l3 2.5-3 2.5M12 15h5"/>',
   snow: '<path d="M12 2v20M4.2 6.5l15.6 11M4.2 17.5l15.6-11M9.5 3.5 12 6l2.5-2.5M9.5 20.5 12 18l2.5 2.5"/>',
   expand: '<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>',
@@ -3649,6 +3660,11 @@ const ICONS = {
   note: '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 12h8M8 16h5"/>',
 };
 const NEWS = [
+  { v: '1.24.0', items: [
+    { icon: 'music', color: '#e3008c', title: 'Your music, Zune style', text: 'Choose the folder where you keep your songs and Metro Start shows your artists, albums and songs with their covers. The big Music tile shows what’s playing.', show: () => Music.openPlayer() },
+    { icon: 'note', color: '#1d1d1d', title: 'Keeps playing when you leave Start', text: 'Open a site or close the tab and the music goes on. Every new tab shows it in the bottom bar, and you can set keys for play, pause and skip at chrome://extensions/shortcuts.' },
+    { icon: 'radio', color: '#00796b', title: 'Internet radio', text: 'Nine stations to start with, from eclectic to jazz and classical, and you can add any station by its stream address.', show: () => Music.openPlayer('radio') },
+  ] },
   { v: '1.23.0', items: [
     { icon: 'term', color: '#1d1d1d', title: 'Type commands for your tiles and bookmarks', text: 'Press ` (the key above Tab) or select + and then Terminal. Use ls to list, cd to go into folders, including /bookmarks for your Chrome bookmarks, and open to open a site. Tab completes names; ↑ brings back past commands.', show: () => Term.open('help') },
     { icon: 'snow', color: '#2d89ef', title: 'Holiday extras in the terminal', text: 'Type snow for falling snow over Start, countdown for a live countdown to the New Year, and fortune for a tip. Happy holidays!', show: () => Term.open('snow') },
@@ -4303,6 +4319,7 @@ document.addEventListener('keydown', e => {
     else if (!headlines.overlay.hidden) closeHeadlines();
     else if (!cal.overlay.hidden) closeOverlay(cal.overlay);
     else if (!tabsUI.overlay.hidden) closeTabsImport();
+    else if (Music.isOpen()) Music.back();
     else if (!nx.overlay.hidden) closeExpanded();
     else if (!whatsNew.overlay.hidden) closeNews();
     else if (!bm.overlay.hidden) closeBookmarkImport();
@@ -4323,7 +4340,7 @@ document.addEventListener('keydown', e => {
   // Like Windows 8: just start typing on Start to search
   if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
   if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
-  if (!ed.overlay.hidden || !headlines.overlay.hidden || !cal.overlay.hidden || !whatsNew.overlay.hidden || !tabsUI.overlay.hidden || !nx.overlay.hidden || !bm.overlay.hidden || !wp.overlay.hidden || openFolderId || settingsPanel.classList.contains('open') || !ctx.hidden) return;
+  if (!ed.overlay.hidden || !headlines.overlay.hidden || !cal.overlay.hidden || !whatsNew.overlay.hidden || !tabsUI.overlay.hidden || !nx.overlay.hidden || Music.isOpen() || !bm.overlay.hidden || !wp.overlay.hidden || openFolderId || settingsPanel.classList.contains('open') || !ctx.hidden) return;
   if (e.key === ' ') return;
   searchInput.focus();
 });
@@ -4332,7 +4349,7 @@ document.addEventListener('pointerdown', e => { if (!ctx.hidden && !ctx.contains
 // ---- keyboard: arrow keys move between tiles, Enter opens, Alt+1…9 open the first nine (hold Alt to see the numbers)
 function overlayOpen() {
   return !ed.overlay.hidden || !headlines.overlay.hidden || !cal.overlay.hidden || !whatsNew.overlay.hidden || !tabsUI.overlay.hidden
-    || !nx.overlay.hidden || !bm.overlay.hidden || !wp.overlay.hidden || settingsPanel.classList.contains('open') || !ctx.hidden;
+    || !nx.overlay.hidden || Music.isOpen() || !bm.overlay.hidden || !wp.overlay.hidden || settingsPanel.classList.contains('open') || !ctx.hidden;
 }
 function navTiles() {
   const box = openFolderId ? $('#folder-grid') : grid;
@@ -4491,6 +4508,7 @@ function toast(msg, action, ms = 5000) {
   I18N.setLang(I18N.resolve(settings.lang));
   if (rollNotes()) saveTilesSoon(); // repeating notes whose time passed while Chrome was closed
   checkAlarms();
+  Music.init();
   if (hasChrome && chrome.permissions && chrome.permissions.onAdded) {
     chrome.permissions.onAdded.addListener(checkAlarms);
     chrome.permissions.onRemoved.addListener(checkAlarms);
@@ -4502,6 +4520,13 @@ function toast(msg, action, ms = 5000) {
   if (!settings.flipDefaultOff) {
     settings.flipOpen = false;
     settings.flipDefaultOff = true;
+    saveSettings();
+  }
+  // 1.24: the Music tile (once; delete it and it stays deleted, + → Music brings it back)
+  if (!settings.musicAdded) {
+    if (!everyTile().some(x => x.tile.type === 'music')) tiles.push({ id: uid(), type: 'music', title: 'Music', color: '#101010', size: 'large' });
+    settings.musicAdded = true;
+    saveTiles();
     saveSettings();
   }
   if (!settings.gamesAdded) {

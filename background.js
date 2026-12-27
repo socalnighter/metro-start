@@ -122,3 +122,25 @@ chrome.storage.onChanged.addListener((changes, area) => {
   clearTimeout(timer);
   timer = setTimeout(reschedule, 400);
 });
+
+// ---- Music shortcuts (set them at chrome://extensions/shortcuts): they reach the player wherever you are
+const music = new BroadcastChannel('metro-music');
+async function musicPlayer() {
+  if (!chrome.offscreen) return false;
+  const has = (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length > 0;
+  if (has) return true;
+  const ready = new Promise(resolve => {
+    const t = setTimeout(resolve, 4000);
+    music.addEventListener('message', function on(e) { if (e.data && e.data.type === 'ready') { clearTimeout(t); music.removeEventListener('message', on); resolve(); } });
+  });
+  try {
+    await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['AUDIO_PLAYBACK'], justification: 'Plays the music and radio you choose in Metro Start, so it keeps playing after you leave the new tab page.' });
+  } catch (e) { if (!/single offscreen|already/i.test(String(e && e.message))) return false; }
+  await ready;
+  return true;
+}
+if (chrome.commands) chrome.commands.onCommand.addListener(async command => {
+  const cmd = { 'music-play-pause': 'toggle', 'music-next': 'next', 'music-previous': 'prev' }[command];
+  if (!cmd || !(await musicPlayer())) return;
+  music.postMessage({ type: 'cmd', cmd });
+});

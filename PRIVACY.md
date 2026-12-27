@@ -23,8 +23,13 @@ Metro Start talks directly to these services, and only for the features you use:
 | Wallpaper gallery | Wikimedia Commons | Requests for the gallery list and the pictures you view or pick |
 | Site icons | Google's favicon service | The website addresses of your tiles |
 | Bookmark import (sharp icons) | The websites you import | A normal page request to each site, without your cookies |
+| Radio | The station you play | A request for its audio stream, straight to that broadcaster |
 
 Like any web request, these services can see your IP address. No request includes your name, email, browsing history or bookmarks.
+
+## Music
+
+When you choose a music folder, Metro Start reads the songs in it (their titles, artists, albums and cover pictures, from the files themselves) and keeps that list and small cover pictures in your browser, so the library opens quickly. Your music files are never uploaded or copied anywhere; songs play straight from the folder on your computer. The folder, the list and your queue stay on this computer and are not synced. Stations you add to the radio are saved with your settings (and synced if you turned sync on).
 
 ## Alarms
 

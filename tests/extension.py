@@ -114,6 +114,61 @@ async def alarm_tests(p):
     check("no page errors (alarms)", not errs, errs)
     await ctx.close()
 
+async def music_tests(p):
+    """1.24: songs from a real folder, played by Chrome's hidden player page, which keeps going after Start is gone."""
+    import base64
+    fx=pathlib.Path(__file__).resolve().parent/"fixtures"
+    long_song=base64.b64encode((fx/"long-song.mp3").read_bytes()).decode()
+    m4a=base64.b64encode((fx/"music"/"song.m4a").read_bytes()).decode()
+    ctx=await p.chromium.launch_persistent_context(tempfile.mkdtemp(prefix="metro-start-music-"), **LAUNCH, headless=True, viewport={"width":1440,"height":860},
+        args=["--headless=new","--autoplay-policy=no-user-gesture-required",f"--disable-extensions-except={EXT}",f"--load-extension={EXT}"])
+    await ctx.route("**/*", lambda r: r.fulfill(status=200, content_type="text/html", body="<title>Page</title>") if r.request.url.startswith('http') else r.continue_())
+    sw=ctx.service_workers[0] if ctx.service_workers else await ctx.wait_for_event("serviceworker")
+    pg=await ctx.new_page(); errs=[]; pg.on("pageerror", lambda e: errs.append(str(e)))
+    await pg.goto("chrome://newtab/"); await asyncio.sleep(1.5)
+    await pg.evaluate("closeNews()")
+    check("music (real Chrome): the Music tile is on Start", await pg.evaluate("!!document.querySelector('.tile.music-tile')"))
+    # a music folder (Chrome's private storage stands in for a folder on disk: the same kind of folder handle)
+    await pg.evaluate("""async ([a,b])=>{
+      const bin=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+      const root=await (await navigator.storage.getDirectory()).getDirectoryHandle('Music',{create:true});
+      const album=await (await root.getDirectoryHandle('Aurora Fields',{create:true})).getDirectoryHandle('Quiet Harbors',{create:true});
+      for (const [n,d] of [['01 Northern Lights.mp3',a],['02 Harbor Lights.m4a',b]]) { const w=await (await album.getFileHandle(n,{create:true})).createWritable(); await w.write(bin(d)); await w.close(); }
+      await MusicDB.put('kv', root, 'root'); await Music._scan(root);}""", [long_song, m4a])
+    await asyncio.sleep(0.8)
+    check("music (real Chrome): reads the folder", await pg.evaluate("Music._lib().tracks.length")==2)
+    await pg.evaluate("Music.openPlayer()"); await asyncio.sleep(0.3)
+    await pg.click(".mu-pivot >> text=songs"); await asyncio.sleep(0.3)
+    await pg.click(".mu-song-main:has-text('01 Northern Lights'), .mu-song-main:has-text('Northern Lights')"); await asyncio.sleep(2.5)
+    ctxs=await sw.evaluate("chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']}).then(c=>c.map(x=>x.documentUrl))")
+    check("music (real Chrome): Chrome's hidden player page plays it", len(ctxs)==1 and ctxs[0].endswith("/offscreen.html"), ctxs)
+    st=await pg.evaluate("(s=>s&&[s.playing,s.current&&s.current.title,s.kind])(Music._state())")
+    check("music (real Chrome): playing", st and st[0] is True and st[2]=="library", st)
+    pos1=await pg.evaluate("Music._state().position")
+    # leave Start: open a website in the same tab, then come back in a new tab
+    await pg.goto("https://example.com/"); await asyncio.sleep(2.5)
+    pg2=await ctx.new_page(); pg2.on("pageerror", lambda e: errs.append(str(e)))
+    await pg2.goto("chrome://newtab/"); await asyncio.sleep(2)
+    st2=await pg2.evaluate("(s=>s&&[s.playing,s.current&&s.current.title,s.position])(Music._state())")
+    check("music (real Chrome): still playing after leaving Start, and a new Start shows it", st2 and st2[0] is True and st2[2]>pos1+2, (st2, pos1))
+    check("music (real Chrome): the mini player and the tile show the song", await pg2.evaluate("!document.querySelector('#music-mini').hidden && document.querySelector('.tile.music-tile').textContent.includes('Now playing')"))
+    await pg2.click("#music-mini .mm-toggle"); await asyncio.sleep(0.8)
+    check("music (real Chrome): pause from the new Start", await pg2.evaluate("Music._state().playing===false"))
+    await pg2.click("#music-mini .mm-toggle"); await asyncio.sleep(1)
+    await pg2.click("#music-mini .mm-buttons .mu-icon >> nth=2"); await asyncio.sleep(1.5)
+    st3=await pg2.evaluate("(s=>[s.playing,s.current.title,s.index])(Music._state())")
+    check("music (real Chrome): next plays the second song (an M4A)", st3[2]==1 and st3[0] is True, st3)
+    await asyncio.sleep(5.5) # it saves every few seconds while playing
+    saved=await pg2.evaluate("(m=>m && [m.index, m.queue.length])(JSON.parse(localStorage.getItem('metro:musicState')||'null'))")
+    check("music (real Chrome): the queue is saved for next time", saved==[1,2], saved)
+    # a shortcut (chrome://extensions/shortcuts) reaches the player from anywhere: the background passes it on
+    before=await pg2.evaluate("Music._state().playing")
+    await sw.evaluate("music.postMessage({type:'cmd',cmd:'toggle'})"); await asyncio.sleep(1.5)
+    check("music (real Chrome): the background's shortcuts reach the player", await pg2.evaluate("Music._state().playing")!=before)
+    check("music (real Chrome): play/pause, next and previous shortcuts are offered", sorted(c['name'] for c in await sw.evaluate("chrome.commands.getAll()") if c['name'].startswith('music-'))==["music-next","music-play-pause","music-previous"])
+    check("no page errors (music)", not errs, errs)
+    await ctx.close()
+
 async def main():
     async with async_playwright() as p:
         ctx=await p.chromium.launch_persistent_context(tempfile.mkdtemp(prefix="metro-start-test-"), **LAUNCH,
@@ -277,6 +332,7 @@ async def main():
         check("no page errors", not errs, errs)
         await ctx.close()
         await alarm_tests(p)
+        await music_tests(p)
     print(f"{sum(res)}/{len(res)} passed")
 asyncio.run(main())
 sys.exit(0 if all(res) else 1)

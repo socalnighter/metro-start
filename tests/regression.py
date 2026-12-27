@@ -979,6 +979,147 @@ async def main():
         check("keyboard: typing still searches (digits too)", await pm.input_value("#search")=="2048")
         check("no page errors (1.22)", not errsm, str(errsm))
 
+        # ---- 1.24: music
+        import base64 as _b64
+        FX={p.name:_b64.b64encode(p.read_bytes()).decode() for p in sorted((FIX/'music').iterdir())}
+        COVER=_b64.b64encode((FIX/'icon.png').read_bytes()).decode()
+        pz=await b.new_page(viewport={"width":1440,"height":860}); errsz=[]
+        pz.on("pageerror", lambda e: errsz.append(str(e)))
+        await pz.add_init_script(INIT+"window.__opened=[];chrome.tabs={create:async o=>{__opened.push(o.url)}};"); await pz.route("**/*", route); await pz.goto(URL); await pz.wait_for_timeout(1300)
+        check("music: the Music tile is added once", await pz.evaluate("tiles.filter(t=>t.type==='music').length")==1 and await pz.evaluate("tiles.find(t=>t.type==='music').size")=="large")
+        check("music: the tile invites you in when there's nothing yet", "Your music and radio" in await pz.text_content(".tile.music-tile"))
+        await pz.click(".tile.music-tile", position={"x":40,"y":40}); await pz.wait_for_timeout(400)
+        check("music: with no folder it opens on radio", await pz.evaluate("Music.isOpen() && Music._view().pivot==='radio'"))
+        st=await pz.evaluate("[...document.querySelectorAll('.mu-station-name')].map(e=>e.textContent)")
+        check("radio: nine stations to start with, and Add a station", len(st)==10 and st[0]=="Radio Paradise" and st[-1]=="Add a station", st)
+        check("radio: every preset is https", await pz.evaluate("Music.STATIONS.every(s=>s.url.startsWith('https://'))"))
+        await pz.click(".mu-filter >> text=jazz"); await pz.wait_for_timeout(200)
+        check("radio: filters", await pz.evaluate("[...document.querySelectorAll('.mu-station-name')].map(e=>e.textContent)")==["Jazz24","Add a station"])
+        await pz.click(".mu-pivot >> text=albums"); await pz.wait_for_timeout(250)
+        check("music: no folder yet: a clear way to choose one", "Choose your music folder" in await pz.text_content(".mu-empty"))
+        # reading a folder: Artist/Album/song in five formats, plus a cover.jpg for the ones without a picture
+        await pz.evaluate("""async ([fx, cover])=>{
+          const file=(n,b64,t)=>new File([Uint8Array.from(atob(b64),c=>c.charCodeAt(0))],n,{type:t||'',lastModified:1700000000000});
+          const dir=(entries)=>({kind:'directory',async *entries(){for(const e of entries)yield e;}});
+          const fh=f=>({kind:'file',getFile:async()=>f});
+          const songs=Object.entries(fx).map(([n,b])=>[n,fh(file(n,b))]);
+          const ogg=songs.filter(([n])=>/ogg|opus/.test(n)), rest=songs.filter(([n])=>!/ogg|opus/.test(n));
+          window.__root=dir([['Aurora Fields',{kind:'directory',async *entries(){ yield ['Quiet Harbors',dir(rest)]; yield ['Night Sessions',dir([...ogg.map(([n,h])=>['0'+n.length+' '+n,h]),['cover.jpg',fh(file('cover.jpg',cover,'image/png'))]])]; }}],['notes.txt',fh(file('notes.txt','aGk='))],['.hidden',dir([['x.mp3',fh(file('x.mp3',fx['song.mp3']))]])]]);
+          await Music._scan(window.__root);}""", [FX, COVER])
+        await pz.wait_for_timeout(500)
+        lib=await pz.evaluate("(l=>({n:l.tracks.length,titles:[...new Set(l.tracks.map(t=>t.title))],albums:l.albums.map(a=>[a.title,a.artist,a.tracks.length,!!a.art]),genres:[...new Set(l.tracks.map(t=>t.genre))]}))(Music._lib())")
+        check("scan: every format read (MP3, M4A, FLAC, OGG, Opus); other files and hidden folders skipped", lib['n']==5, lib)
+        check("scan: titles, artists and albums from the tags", lib['titles']==["Northern Lights"] and lib['genres']==["Ambient"], lib)
+        check("scan: covers from the files, or a cover.jpg in the folder", all(a[3] for a in lib['albums']), lib['albums'])
+        check("scan: says how many songs it found", "5 songs" in await pz.text_content("#toast"))
+        n1=await pz.evaluate("MusicDB.all('tracks').then(t=>t.length)")
+        await pz.evaluate("Music._scan(window.__root)"); await pz.wait_for_timeout(300)
+        check("scan again: no duplicates", await pz.evaluate("MusicDB.all('tracks').then(t=>t.length)")==n1)
+        # a bigger library from saved records, and the screens
+        LONG=_b64.b64encode((FIX/'long-song.mp3').read_bytes()).decode()
+        await pz.evaluate("""async ([mp3])=>{
+          const T=(i,al,ar,tr,d)=>({id:'t'+i,path:ar+'/'+al+'/'+tr+'.mp3',title:'Song '+i,artist:ar,albumArtist:ar,album:al,track:tr,disc:1,genre:'',year:2020,duration:d,size:1,mtime:1,art:''});
+          const recs=[];let i=0;
+          for(const [al,ar,n] of [['Blue Hour','Aurora Fields',3],['Afterglow','Mira & the Tides',4],['Copper Sky','Westbound',2]]) for(let k=1;k<=n;k++) recs.push(T(i++,al,ar,k,120+k));
+          await MusicDB.clear('tracks'); await MusicDB.put('kv','fake','root'); await Music._addTracksForTest(recs,{});
+          window.__song=new Blob([Uint8Array.from(atob(mp3),c=>c.charCodeAt(0))],{type:'audio/mpeg'});
+          MusicDB.file=async p=>{(window.__asked=window.__asked||[]).push(p);return window.__song};}""", [LONG])
+        await pz.wait_for_timeout(400)
+        check("albums: sorted by name with artist", await pz.evaluate("[...document.querySelectorAll('.mu-album-title')].map(e=>e.textContent)")==["Afterglow","Blue Hour","Copper Sky"])
+        check("shuffle all shows the song count", "9 songs" in await pz.text_content(".mu-shuffle"))
+        await pz.click(".mu-pivot >> text=artists"); await pz.wait_for_timeout(200)
+        check("artists", await pz.evaluate("[...document.querySelectorAll('.mu-artist-name')].map(e=>e.textContent)")==["Aurora Fields","Mira & the Tides","Westbound"])
+        await pz.click(".mu-artist >> text=Westbound"); await pz.wait_for_timeout(200)
+        check("artist: their albums", await pz.evaluate("[...document.querySelectorAll('.mu-album-title')].map(e=>e.textContent)")==["Copper Sky"] and "artists" in await pz.text_content(".mu-back"))
+        await pz.click(".mu-album >> text=Copper Sky"); await pz.wait_for_timeout(200)
+        check("album from an artist: back goes to the artist", "Westbound" in await pz.text_content(".mu-back"))
+        await pz.keyboard.press("Escape"); await pz.wait_for_timeout(150)
+        check("Esc goes back a step", await pz.evaluate("!!Music._view().artist && !Music._view().album"))
+        await pz.click(".mu-pivot >> text=songs"); await pz.wait_for_timeout(200)
+        check("songs: all of them, by title", await pz.evaluate("document.querySelectorAll('.mu-song').length")==9)
+        await pz.click(".mu-pivot >> text=albums"); await pz.click(".mu-album >> text=Afterglow"); await pz.wait_for_timeout(200)
+        check("album: songs in track order, with the length", await pz.evaluate("[...document.querySelectorAll('.mu-song-title')].map(e=>e.textContent)")==["Song 3","Song 4","Song 5","Song 6"] and "Mira & the Tides · 2020 · 4 songs · 8:10" in await pz.text_content(".mu-detail-sub"))
+        await pz.click(".mu-detail-actions .mu-btn >> nth=0"); await pz.wait_for_timeout(1300)
+        stt=await pz.evaluate("(s=>s&&[s.kind,s.playing,s.current.title,s.queueLength,s.index])(Music._state())")
+        check("play an album: plays its first song, the album is the queue", stt==["library",True,"Song 3",4,0], stt)
+        check("the song comes from your folder", await pz.evaluate("window.__asked[0]")=="Mira & the Tides/Afterglow/1.mp3")
+        check("the playing song is marked", "Song 3" in await pz.text_content(".mu-song.now"))
+        check("playing bar at the bottom of the library", "Song 3" in await pz.text_content(".mu-bar"))
+        await pz.click(".mb-open"); await pz.wait_for_timeout(400)
+        check("now playing: title, artist · album, and up next", (await pz.text_content(".mn-title"))=="Song 3" and "Mira & the Tides · Afterglow" in await pz.text_content(".mn-sub") and await pz.evaluate("[...document.querySelectorAll('.mn-next-title')].map(e=>e.textContent)")==["Song 4","Song 5","Song 6"])
+        check("now playing: the artist's name, huge", (await pz.text_content(".mn-big"))=="mira & the tides")
+        await pz.click(".mn-controls .mu-icon >> nth=3"); await pz.wait_for_timeout(700)
+        check("next", await pz.evaluate("Music._state().current.title")=="Song 4")
+        await pz.click(".mn-next-item >> nth=1"); await pz.wait_for_timeout(700)
+        check("up next: pick one to jump to it", await pz.evaluate("Music._state().current.title")=="Song 6")
+        await pz.click(".mn-controls .mu-icon >> nth=1"); await pz.wait_for_timeout(700)
+        check("previous", await pz.evaluate("Music._state().current.title")=="Song 5")
+        await pz.click(".mn-controls .mu-icon >> nth=4"); await pz.wait_for_timeout(300)
+        check("repeat: all, then one, then off", await pz.evaluate("Music._state().repeat")=="all")
+        await pz.click(".mn-controls .mu-icon >> nth=4"); await pz.wait_for_timeout(300)
+        check("repeat one", await pz.evaluate("Music._state().repeat")=="one")
+        await pz.click(".mn-controls .mu-icon >> nth=4"); await pz.click(".mn-controls .mu-icon >> nth=0"); await pz.wait_for_timeout(300)
+        check("shuffle on", await pz.evaluate("Music._state().shuffle===true && Music._state().repeat==='off'"))
+        await pz.click(".mn-controls .mu-icon >> nth=0"); await pz.wait_for_timeout(200)
+        await pz.click(".mn-toggle"); await pz.wait_for_timeout(400)
+        check("pause", await pz.evaluate("Music._state().playing===false"))
+        await pz.click(".mn-toggle"); await pz.wait_for_timeout(500)
+        check("play again", await pz.evaluate("Music._state().playing===true"))
+        # the song menu: play next, add to queue
+        await pz.keyboard.press("Escape"); await pz.wait_for_timeout(200)
+        await pz.click(".mu-pivot >> text=songs"); await pz.wait_for_timeout(200)
+        await pz.click(".mu-song:has-text('Song 0') .mu-song-more"); await pz.click("#ctx .ctx-item >> text=Play next"); await pz.wait_for_timeout(400)
+        check("play next", await pz.evaluate("Music._state().upNext[0].title")=="Song 0", await pz.evaluate("Music._state().upNext.map(u=>u.title)"))
+        await pz.click(".mu-song:has-text('Song 8') .mu-song-more"); await pz.click("#ctx .ctx-item >> text=Add to queue"); await pz.wait_for_timeout(400)
+        check("add to queue", await pz.evaluate("Music._state().queueLength")==6)
+        # Start: the tile and the mini player
+        await pz.keyboard.press("Escape"); await pz.keyboard.press("Escape"); await pz.wait_for_timeout(400)
+        check("closed the player", not await pz.evaluate("Music.isOpen()"))
+        check("the Music tile shows what's playing", "Now playing" in await pz.text_content(".tile.music-tile") and "Song 5" in await pz.text_content(".tile.music-tile"))
+        check("the mini player in the bottom bar", await pz.evaluate("!document.querySelector('#music-mini').hidden") and "Song 5" in await pz.text_content("#music-mini"))
+        await pz.click(".tile.music-tile .mt-play"); await pz.wait_for_timeout(400)
+        check("the tile's button pauses", await pz.evaluate("Music._state().playing===false") and "Paused" in await pz.text_content(".tile.music-tile"))
+        await pz.click("#music-mini .mm-toggle"); await pz.wait_for_timeout(500)
+        check("the mini player plays", await pz.evaluate("Music._state().playing===true"))
+        await pz.click("#music-mini .mm-open"); await pz.wait_for_timeout(300)
+        check("the mini player opens now playing", await pz.evaluate("Music.isOpen() && Music._view().now"))
+        await pz.keyboard.press(" "); await pz.wait_for_timeout(400)
+        check("Space pauses", await pz.evaluate("Music._state().playing===false"))
+        # radio
+        await pz.keyboard.press("Escape"); await pz.click(".mu-pivot >> text=radio"); await pz.wait_for_timeout(200)
+        check("radio remembers the filter you picked", await pz.evaluate("document.querySelector('.mu-filter.on').textContent")=="jazz")
+        await pz.click(".mu-filter >> text=all"); await pz.wait_for_timeout(200)
+        await pz.click(".mu-station-main:has-text('Groove Salad')"); await pz.wait_for_timeout(800)
+        rs=await pz.evaluate("(s=>[s.kind,s.current.name,s.current.url])(Music._state())")
+        check("radio: a station plays (straight from its stream)", rs==["radio","Groove Salad","https://ice2.somafm.com/groovesalad-128-mp3"], rs)
+        check("radio: the playing station is big and marked", "Groove Salad" in await pz.text_content(".mu-station.on"))
+        await pz.fill(".mu-add input >> nth=0", "My Station"); await pz.fill(".mu-add input >> nth=1", "http://example.com/live")
+        await pz.click(".mu-add .mu-btn"); await pz.wait_for_timeout(200)
+        check("add a station: plain http is explained", "https://" in await pz.text_content("#toast") and not await pz.evaluate("(settings.radioStations||[]).length"))
+        await pz.fill(".mu-add input >> nth=1", "https://example.com/live.mp3"); await pz.click(".mu-add .mu-btn"); await pz.wait_for_timeout(500)
+        check("add a station: saved (and synced with your settings) and playing", await pz.evaluate("settings.radioStations.length===1 && settings.radioStations[0].name==='My Station' && Music._state().current.name==='My Station'"))
+        await pz.click(".mu-station-x"); await pz.wait_for_timeout(200)
+        check("remove a station, with Undo", not await pz.evaluate("settings.radioStations.length") and "Removed My Station" in await pz.text_content("#toast"))
+        await pz.click("#toast button >> text=Undo"); await pz.wait_for_timeout(200)
+        check("undo brings it back", await pz.evaluate("settings.radioStations.length")==1)
+        await pz.keyboard.press("Escape"); await pz.wait_for_timeout(300)
+        check("radio on the tile", "My Station" in await pz.text_content(".tile.music-tile"))
+        # picking up where it left off (the player saved its queue; a new Start shows it before anything plays)
+        pr=await b.new_page(viewport={"width":1440,"height":860})
+        await pr.add_init_script(INIT+"""localStorage.setItem('metro:musicState',JSON.stringify({queue:[{id:'t0',path:'a/b/1.mp3',title:'Song 0',artist:'Aurora Fields',album:'Blue Hour',art:'',duration:121}],index:0,kind:'library',position:42,shuffle:false,repeat:'off',volume:1}));""")
+        await pr.route("**/*", route); await pr.goto(URL); await pr.wait_for_timeout(1500)
+        check("a new Start: the last song waits in the mini player and on the tile", "Song 0" in await pr.text_content("#music-mini") and "Paused" in await pr.text_content(".tile.music-tile"))
+        await pr.close()
+        await pz.evaluate("(()=>{const m=tiles.find(t=>t.type==='music');tiles=tiles.filter(t=>t!==m);commit()})()"); await pz.wait_for_timeout(600)
+        await pz.reload(); await pz.wait_for_timeout(1300)
+        check("delete the Music tile and it stays deleted", await pz.evaluate("!tiles.some(t=>t.type==='music')"))
+        items=await pz.evaluate("(()=>{addMenu(100,100,null);const r=[...document.querySelectorAll('#ctx .ctx-item')].map(e=>e.textContent);hideMenu();return r})()")
+        check("+ → Music brings it back", "Music" in items, items)
+        await pz.evaluate("[...document.querySelectorAll('#ctx .ctx-item')]"); 
+        await pz.evaluate("(()=>{addMenu(100,100,null);[...document.querySelectorAll('#ctx .ctx-item')].find(e=>e.textContent==='Music').click()})()"); await pz.wait_for_timeout(500)
+        check("…and opens the player", await pz.evaluate("tiles.some(t=>t.type==='music') && Music.isOpen()"))
+        check("no page errors (music)", not errsz, str(errsz))
+
         # ---- 1.23: terminal
         STUB23="""window.__opened=[];window.__windows=[];window.__bmAllowed=false;
           chrome.tabs={create:async o=>{__opened.push(o.url)},remove:async()=>{}};
@@ -1201,7 +1342,9 @@ async def main():
         check("what's new 1.23: the terminal and the holiday extras", await p24.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Type commands for your tiles and bookmarks","Holiday extras in the terminal"])
         await p24.click("#wn-list .wn-item >> nth=0 >> .link-btn"); await p24.wait_for_timeout(700)
         check("what's new 1.23: Show me opens the terminal with help", await p24.evaluate("!document.querySelector('#term').hidden && document.querySelector('#term-out').textContent.includes('ls [-l]')"))
-        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22 or e23 or e24), str(errsw+errsu+errsk+e21+e22+e23+e24))
+        p25, e25 = await news_page("1.23.1", True, "1.24.0")
+        check("what's new 1.24: the music player", await p25.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Your music, Zune style","Keeps playing when you leave Start","Internet radio"])
+        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22 or e23 or e24 or e25), str(errsw+errsu+errsk+e21+e22+e23+e24+e25))
 
         await b.close()
     print(f"\n{sum(ok for _,ok in results)}/{len(results)} passed")

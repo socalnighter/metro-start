@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.24.0
+- New: a music player, in the style of the Zune player. A large Music tile is added to Start once (delete it and it stays deleted; + → Music brings it back).
+  - Your own music: choose the folder where you keep your songs. Metro Start reads each song's title, artist, album, album artist, track and disc number, genre, year, length and cover picture from the file itself (MP3 with ID3v2 or ID3v1, M4A/AAC/ALAC, FLAC, OGG Vorbis and Opus; WAV by its name), or uses a cover.jpg/folder.jpg in the album's folder. Songs without tags are named from their folders (Artist/Album/01 Title). The library is kept in this browser, so it opens instantly; "Look for new songs" reads only what changed. The files stay on your computer.
+  - The player: a huge lowercase "music" header with artists · albums · songs · radio. Albums as a grid of covers, artists with their albums, every song A–Z, album pages with play and shuffle, shuffle all, and per-song Play next, Add to queue, Go to album and Go to artist.
+  - Now playing: the cover blurred into the background, the artist's name set huge and drifting, a big cover, seek bar, shuffle, previous, play/pause, next, repeat (all / one), volume and up next (pick a song to jump to it).
+  - It keeps playing when you leave Start: the music plays in Chrome's hidden page for extensions (the new `offscreen` permission, which Chrome shows no warning for), so you can open sites or close the tab. Every new tab shows the song on the Music tile and in a mini player in the bottom bar, and where you were (queue, song and position) is kept for next time.
+  - Internet radio: nine stations to start with (Radio Paradise and its Mellow mix, SomaFM Groove Salad and Drone Zone, KEXP, FIP, Jazz24, Classical California KUSC, WQXR), filters (chill, eclectic, jazz, classical, my stations), and Add a station with any https:// stream address. Your stations sync with your settings.
+  - Keyboard shortcuts for play/pause, next and previous that work from anywhere: set them at chrome://extensions/shortcuts.
+  - Space plays and pauses in the player; Esc goes back a step.
+- What's new for 1.24.0, and Persian translations for the player.
+
 ## 1.23.1
 - Fixed: in the terminal, a long listing (ls, tree, help) ran off the bottom of the panel and couldn't be scrolled. The output area now scrolls and always shows the newest lines.
 - Fixed: Tab completion with folder names that have spaces. "cd Work S" + Tab completed the wrong word ("Social") and "cd Wo" + Tab left a stray backslash. Now everything after the command counts as one name, so "cd Work S" + Tab gives "cd Work Stuff/", without quotes or backslashes (typing them still works).
