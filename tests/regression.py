@@ -71,8 +71,37 @@ def rb_mock(u):
                 st('Smooth Jazz Test','https://jazz.test.example/live.aac','https://img.test.example/sj.png',tags='jazz'),
                 st('Night Jazz','https://night.test.example/stream',tags='jazz',state='Paris',cc='FR',codec='MP3')]
     return []
+ONLINE_CALLS=[]
+LRC="\n".join(f"[00:{i*2:02d}.00] Line {i}" for i in range(30))
+def online_mock(u):
+    from urllib.parse import urlparse, parse_qs, unquote
+    ONLINE_CALLS.append(u)
+    pr=urlparse(u); q=parse_qs(pr.query)
+    if pr.netloc=='lrclib.net':
+        name=q.get('track_name',[''])[0]
+        if pr.path=='/api/get':
+            if name=='Song 7': return None
+            if name=='Song 8': return {"id":8,"trackName":name,"instrumental":True,"plainLyrics":None,"syncedLyrics":None,"duration":125}
+            if name.startswith('Song'): return {"id":1,"trackName":name,"artistName":"x","duration":125,"instrumental":False,"plainLyrics":"Line 0\nLine 1","syncedLyrics":LRC}
+            return None
+        if pr.path=='/api/search': return []
+    if pr.netloc=='musicbrainz.org':
+        if pr.path.startswith('/ws/2/release-group/rg-1'): return {"id":"rg-1","genres":[{"name":"rock","count":2},{"name":"indie folk","count":5}]}
+        if pr.path=='/ws/2/release/':
+            qq=unquote(q.get('query',[''])[0])
+            if 'Copper Sky' in qq: return {"releases":[{"id":"rel-1","score":100,"title":"Copper Sky","date":"2019-05-01","artist-credit":[{"name":"Westbound","artist":{"name":"Westbound"}}],"release-group":{"id":"rg-1"}},
+                                                      {"id":"rel-2","score":96,"title":"Copper Sky","date":"2018","artist-credit":[{"name":"Westbound"}],"release-group":{"id":"rg-1"}},
+                                                      {"id":"rel-3","score":99,"title":"Copper Sky","date":"2001","artist-credit":[{"name":"Someone Else"}],"release-group":{"id":"rg-9"}}]}
+            return {"releases":[]}
+    return None
 async def route(r):
     u=r.request.url
+    if 'coverartarchive.org/release-group/rg-1/' in u: return await r.fulfill(path=str(FIX / 'story1.jpg'), content_type='image/jpeg', headers=CORS)
+    if 'coverartarchive.org' in u: return await r.fulfill(status=404, body='', headers=CORS)
+    if 'lrclib.net' in u or 'musicbrainz.org' in u:
+        res=online_mock(u)
+        if res is None: return await r.fulfill(status=404, body='{}', content_type='application/json', headers=CORS)
+        return await r.fulfill(body=json.dumps(res), content_type='application/json', headers=CORS)
     if 'radio-browser.info' in u:
         try: return await r.fulfill(body=json.dumps(rb_mock(u)),content_type='application/json',headers=CORS)
         except RuntimeError: return await r.fulfill(status=503,body='down',headers=CORS)
@@ -1055,7 +1084,7 @@ async def main():
           for(const [al,ar,n] of [['Blue Hour','Aurora Fields',3],['Afterglow','Mira & the Tides',4],['Copper Sky','Westbound',2]]) for(let k=1;k<=n;k++) recs.push(T(i++,al,ar,k,120+k));
           await MusicDB.clear('tracks'); await MusicDB.put('kv','fake','root'); await Music._addTracksForTest(recs,{});
           window.__song=new Blob([Uint8Array.from(atob(mp3),c=>c.charCodeAt(0))],{type:'audio/mpeg'});
-          MusicDB.file=async p=>{(window.__asked=window.__asked||[]).push(p);return window.__song};}""", [LONG])
+          MusicDB.file=async p=>{if(p.endsWith('.lrc'))return null;(window.__asked=window.__asked||[]).push(p);return window.__song};}""", [LONG])
         await pz.wait_for_timeout(400)
         check("albums: sorted by name with artist", await pz.evaluate("[...document.querySelectorAll('.mu-album-title')].map(e=>e.textContent)")==["Afterglow","Blue Hour","Copper Sky"])
         check("shuffle all shows the song count", "9 songs" in await pz.text_content(".mu-shuffle"))
@@ -1117,6 +1146,81 @@ async def main():
         check("the mini player opens now playing", await pz.evaluate("Music.isOpen() && Music._view().now"))
         await pz.keyboard.press(" "); await pz.wait_for_timeout(400)
         check("Space pauses", await pz.evaluate("Music._state().playing===false"))
+        # lyrics, when you ask: L or the lyrics button
+        await pz.evaluate("(()=>{const b=Music._lib().albums.find(x=>x.title==='Afterglow');Music._cmd('play',{queue:b.tracks.map(t=>({id:t.id,path:t.path,title:t.title,artist:t.artist,album:t.album,art:t.art,duration:t.duration})),index:2,kind:'library'})})()"); await pz.wait_for_timeout(1200)
+        await pz.evaluate("Music.openPlayer('now')"); await pz.wait_for_timeout(400)
+        n_on=len(ONLINE_CALLS)
+        check("lyrics: nothing is looked up until you ask", not [c for c in ONLINE_CALLS if 'lrclib' in c])
+        await pz.keyboard.press("l"); await pz.wait_for_timeout(900)
+        ly=await pz.evaluate("(l=>[l.status,l.lines.length,l.source])(Music._lyr())")
+        check("lyrics: L opens synced lyrics for the song", ly==["synced",30,"lrclib"], ly)
+        check("lyrics: the song, art and controls move left; lyrics take the place of up next", await pz.evaluate("document.querySelector('.mu-now').classList.contains('lyrics-on') && !document.querySelector('.mn-next') && document.querySelectorAll('.mn-ly-line').length===30"))
+        check("lyrics: only the title, artist, album and length are sent", any('track_name=Song+5' in c and 'artist_name=' in c and 'album_name=' in c and 'duration=' in c for c in ONLINE_CALLS if 'lrclib' in c))
+        await pz.wait_for_timeout(600)
+        idx=await pz.evaluate("[...document.querySelectorAll('.mn-ly-line')].findIndex(e=>e.classList.contains('now'))")
+        pos=await pz.evaluate("Music._nowPos()")
+        check("lyrics: the line being sung is highlighted", idx>=0 and idx==int(pos//2), [idx,pos])
+        await pz.click(".mn-ly-line >> nth=12"); await pz.wait_for_timeout(900)
+        pos=await pz.evaluate("Music._state().position")
+        check("lyrics: select a line to jump there", 24<=pos<=26.5, pos)
+        idx=await pz.evaluate("[...document.querySelectorAll('.mn-ly-line')].findIndex(e=>e.classList.contains('now'))")
+        check("lyrics: …and it's the highlighted line", idx==12, idx)
+        await pz.click(".mn-ly-nudge .mu-icon >> nth=0"); await pz.wait_for_timeout(200)
+        check("lyrics: words early or late? nudge them", (await pz.text_content(".mn-ly-off"))=="+0.5s" and await pz.evaluate("MusicDB.get('kv','lyroff:'+Music._state().current.id)")==0.5)
+        check("lyrics: source shown", "Lyrics from LRCLIB" in await pz.text_content(".mn-ly-foot"))
+        await pz.click(".mn-ly-tools .mu-link"); await pz.wait_for_timeout(200)
+        check("lyrics: bigger text", await pz.evaluate("document.querySelector('.mn-lyrics').classList.contains('big') && localStorage.getItem('metro:lyricsBig')==='1'"))
+        await pz.click(".mn-ly-tools .mu-link"); await pz.wait_for_timeout(100)
+        n_l=len([c for c in ONLINE_CALLS if 'lrclib' in c])
+        await pz.click(".mn-lyrics-btn"); await pz.wait_for_timeout(200)
+        check("lyrics button turns them off, and up next is back", await pz.evaluate("!document.querySelector('.mu-now').classList.contains('lyrics-on') && !!document.querySelector('.mn-next')"))
+        await pz.click(".mn-lyrics-btn"); await pz.wait_for_timeout(600)
+        check("lyrics: kept, not looked up again", len([c for c in ONLINE_CALLS if 'lrclib' in c])==n_l and await pz.evaluate("Music._lyr().status")=="synced")
+        check("lyrics stay on for the next songs (remembered)", await pz.evaluate("localStorage.getItem('metro:lyricsOn')")=="1")
+        await pz.evaluate("chrome.permissions.contains=async()=>false; MusicOnline.check()"); await pz.wait_for_timeout(200)
+        await pz.evaluate("(()=>{const a=Music._lib().albums.find(x=>x.title==='Copper Sky');const b=Music._lib().albums.find(x=>x.title==='Afterglow');window.__q=[...b.tracks,...a.tracks]})()")
+        await pz.evaluate("Music._cmd('play',{queue:__q.map(t=>({id:t.id,path:t.path,title:t.title,artist:t.artist,album:t.album,art:t.art,duration:t.duration})),index:4,kind:'library'})"); await pz.wait_for_timeout(900)
+        check("lyrics: before your OK nothing is sent, and it says why", "LRCLIB" in await pz.text_content(".mn-ly-msg") and not [c for c in ONLINE_CALLS[n_l:] if 'Song+7' in c], await pz.evaluate("Music._state().current.title"))
+        await pz.evaluate("chrome.permissions.request=async()=>{chrome.permissions.contains=async()=>true;return true}")
+        await pz.click(".mn-ly-msg .mu-btn"); await pz.wait_for_timeout(900)
+        check("lyrics: Allow asks Chrome, then looks; none found says so", "No lyrics found" in await pz.text_content(".mn-ly-msg"), await pz.text_content(".mn-lyrics"))
+        await pz.evaluate("Music._cmd('next')"); await pz.wait_for_timeout(900)
+        check("lyrics: an instrumental says so", "Instrumental" in await pz.text_content(".mn-lyrics"))
+        await pz.keyboard.press("l"); await pz.wait_for_timeout(200)
+        # covers and details from MusicBrainz
+        n_mb=len([c for c in ONLINE_CALLS if 'musicbrainz' in c])
+        await pz.evaluate("Music._findInfo()"); await pz.wait_for_timeout(5200)
+        alb=await pz.evaluate("Music._lib().albums.map(a=>[a.title,!!a.art,a.year,a.genre||''])")
+        check("covers: an album without one gets its cover and missing genre from MusicBrainz (the year your files give is kept)", ["Copper Sky",True,2020,"Indie Folk"] in alb and ["Blue Hour",False,2020,""] in alb, alb)
+        check("covers: matched by album and artist, never someone else's", not any('rg-9' in c for c in ONLINE_CALLS))
+        LYR=_b64.b64encode((FIX/'lyrics.mp3').read_bytes()).decode()
+        tl=await pz.evaluate("async b=>{const f=new Blob([Uint8Array.from(atob(b),c=>c.charCodeAt(0))]);const t=await MusicTags.read(f,'A/B/x.mp3');return [t.title,MusicOnline.isSynced(t.lyrics),MusicOnline.parseLrc(t.lyrics).length]}", LYR)
+        check("lyrics: read from inside the song file (ID3 USLT)", tl==["Lyric Song",True,3], tl)
+        yr=await pz.evaluate("MusicOnline.album('Copper Sky','Westbound').then(r=>[r.year,r.genre,!!r.cover])")
+        check("covers: the year is the album's first release by that artist", yr==[2018,"Indie Folk",True], yr)
+        lrc=await pz.evaluate("MusicOnline.parseLrc('[ti:x]\\n[offset:+500]\\n[00:01.50][00:03.00]Twice\\n[00:02.25] <00:02.25>Word <00:02.60>by word\\n[01:00.0]').map(l=>[l.t,l.text])")
+        check("lyrics: .lrc lines with several times, an offset and word timings", lrc==[[1,"Twice"],[1.75,"Word by word"],[2.5,"Twice"],[59.5,""]], lrc)
+        check("covers: found as soon as you said OK (it runs in the background)", any('Copper%20Sky' in c or 'Copper+Sky' in c for c in ONLINE_CALLS))
+        check("covers: the songs' files keep theirs; details kept in this browser", await pz.evaluate("MusicDB.all('tracks').then(t=>t.filter(x=>x.album==='Copper Sky').every(x=>x.art&&x.genre==='Indie Folk'))"))
+        n_mb2=len([c for c in ONLINE_CALLS if 'musicbrainz' in c])
+        await pz.evaluate("Music._findInfo()"); await pz.wait_for_timeout(600)
+        check("covers: albums looked up once (not again for a month)", len([c for c in ONLINE_CALLS if 'musicbrainz' in c])==n_mb2)
+        await pz.keyboard.press("Escape"); await pz.wait_for_timeout(200)
+        await pz.click(".mu-pivot >> text=albums"); await pz.click(".mu-album >> text=Copper Sky"); await pz.wait_for_timeout(300)
+        check("covers: the album page shows the year and genre", "Westbound · 2020 · Indie Folk · 2 songs" in await pz.text_content(".mu-detail-sub"))
+        await pz.keyboard.press("Escape"); await pz.click(".mu-album >> text=Blue Hour"); await pz.wait_for_timeout(300)
+        async with pz.expect_file_chooser() as fc: await pz.click(".mu-change-cover")
+        await (await fc.value).set_files(str(FIX/'story1.jpg')); await pz.wait_for_timeout(800)
+        check("change cover: pick your own picture", await pz.evaluate("!!Music._lib().albums.find(a=>a.title==='Blue Hour').art && !!document.querySelector('.mu-detail-art img')") and "New cover for Blue Hour" in await pz.text_content("#toast"))
+        await pz.evaluate("chrome.permissions.contains=async()=>false; MusicOnline.check()"); await pz.keyboard.press("Escape"); await pz.wait_for_timeout(300)
+        await pz.evaluate("(async()=>{const a=Music._lib().albums.find(x=>x.title==='Afterglow');await MusicDB.putMany('tracks',a.tracks.map(t=>({...t,art:''})));})()"); await pz.wait_for_timeout(200)
+        await pz.click(".mu-pivot >> text=artists"); await pz.click(".mu-pivot >> text=albums"); await pz.wait_for_timeout(300)
+        check("covers: before your OK, a one-line offer (when albums have no cover)", "MusicBrainz" in await pz.text_content(".mu-find-offer"))
+        await pz.click(".mu-find-offer .mu-btn.ghost"); await pz.wait_for_timeout(200)
+        check("covers: Not now turns it off", await pz.evaluate("settings.musicFindInfo===false && !document.querySelector('.mu-find-offer')"))
+        await pz.evaluate("updateSetting(s=>{s.musicFindInfo=true}); chrome.permissions.contains=async()=>true; MusicOnline.check()"); await pz.wait_for_timeout(300)
+        await pz.click(".mu-pivot >> text=albums"); await pz.wait_for_timeout(200)
+        await pz.evaluate("Music.openPlayer('now')"); await pz.wait_for_timeout(300)
         # radio
         await pz.keyboard.press("Escape"); await pz.click(".mu-pivot >> text=radio"); await pz.wait_for_timeout(200)
         check("radio remembers the filter you picked", await pz.evaluate("document.querySelector('.mu-filter.on').textContent")=="jazz")
@@ -1421,7 +1525,7 @@ async def main():
         check("what's new: title", "What’s new" in await pn.text_content("#wn-title"))
         await pn.click("#wn-ok"); await pn.wait_for_timeout(200)
         check("what's new: Got it closes it", await pn.evaluate("document.querySelector('#wn-overlay').hidden"))
-        await pn.wait_for_timeout(500) # let the file:// page's localStorage write land before reloading (the extension uses chrome.storage)
+        await pn.wait_for_timeout(1500) # let the file:// page's localStorage write land before reloading (the extension uses chrome.storage)
         await pn.reload(); await pn.wait_for_timeout(1300)
         check("what's new: only once", await pn.evaluate("document.querySelector('#wn-overlay').hidden"))
         await pn.evaluate("openSettings()"); await pn.wait_for_timeout(250)
@@ -1449,10 +1553,12 @@ async def main():
         await p24.click("#wn-list .wn-item >> nth=0 >> .link-btn"); await p24.wait_for_timeout(700)
         check("what's new 1.23: Show me opens the terminal with help", await p24.evaluate("!document.querySelector('#term').hidden && document.querySelector('#term-out').textContent.includes('ls [-l]')"))
         p25, e25 = await news_page("1.23.1", True, "1.24.0")
+        p27, e27 = await news_page("1.24.1", True, "1.25.0")
+        check("what's new 1.25: lyrics, covers and Add a station", await p27.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Synced lyrics","Covers for every album","A new Add a station"])
         p26, e26 = await news_page("1.24.0", True, "1.24.1")
         check("what's new 1.24.1: station search and logos", await p26.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Find any station","Logos and colours for your stations"])
         check("what's new 1.24: the music player", await p25.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Your music, Zune style","Keeps playing when you leave Start","Internet radio"])
-        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22 or e23 or e24 or e25 or e26), str(errsw+errsu+errsk+e21+e22+e23+e24+e25+e26))
+        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22 or e23 or e24 or e25 or e26 or e27), str(errsw+errsu+errsk+e21+e22+e23+e24+e25+e26+e27))
 
         await b.close()
     print(f"\n{sum(ok for _,ok in results)}/{len(results)} passed")

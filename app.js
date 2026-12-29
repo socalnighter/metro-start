@@ -3660,6 +3660,11 @@ const ICONS = {
   note: '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 12h8M8 16h5"/>',
 };
 const NEWS = [
+  { v: '1.25.0', items: [
+    { icon: 'note', color: '#e3008c', title: 'Synced lyrics', text: 'In Now playing, select lyrics or press L. The words scroll with the song, the line being sung is big, and selecting a line jumps there. Lyrics come from a .lrc file next to the song, from the song itself, or from LRCLIB, a free, open lyrics library.', show: () => Music.openPlayer('now') },
+    { icon: 'music', color: '#f15a24', title: 'Covers for every album', text: 'Albums without a cover get one from MusicBrainz and the Cover Art Archive, with a missing year or genre filled in. Your files aren’t changed, and you can pick your own picture with Change cover.', show: () => Music.openPlayer() },
+    { icon: 'radio', color: '#0063b1', title: 'A new Add a station', text: 'Paste a stream address and Metro Start checks it, fills in the name and logo, and lets you listen before you add it. A station you found can be kept right from Now playing.', show: () => Music.openPlayer('radio') },
+  ] },
   { v: '1.24.1', items: [
     { icon: 'radio', color: '#0063b1', title: 'Find any station', text: 'Type a station’s name, its city or a style in radio and Metro Start finds it in a free, open list of stations, with its logo. Select one to listen and + to keep it.', show: () => Music.openPlayer('radio') },
     { icon: 'radio', color: '#d80073', title: 'Logos and colours for your stations', text: 'Stations show their logos, and ones you add get a colour of their own instead of grey. Three Los Angeles stations join the list: pop, alternative rock and talk.', show: () => Music.openPlayer('radio') },

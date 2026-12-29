@@ -24,13 +24,15 @@ Metro Start talks directly to these services, and only for the features you use:
 | Site icons | Google's favicon service | The website addresses of your tiles |
 | Bookmark import (sharp icons) | The websites you import | A normal page request to each site, without your cookies |
 | Radio | The station you play | A request for its audio stream, straight to that broadcaster |
+| Lyrics (only when you open lyrics for a song, after you say OK) | LRCLIB (lrclib.net), an open lyrics library | The song's title, artist, album and length |
+| Album covers and details (only after you say OK) | MusicBrainz and the Cover Art Archive (pictures are served by the Internet Archive) | The names of albums without a cover and their artists |
 | Radio station search and logos | radio-browser.info, an open list of stations | What you type in the station search, and the addresses and names of your stations to find their logos. Logos load from each station's own site |
 
 Like any web request, these services can see your IP address. No request includes your name, email, browsing history or bookmarks.
 
 ## Music
 
-When you choose a music folder, Metro Start reads the songs in it (their titles, artists, albums and cover pictures, from the files themselves) and keeps that list and small cover pictures in your browser, so the library opens quickly. Your music files are never uploaded or copied anywhere; songs play straight from the folder on your computer. The folder, the list and your queue stay on this computer and are not synced. Stations you add to the radio are saved with your settings (and synced if you turned sync on).
+When you choose a music folder, Metro Start reads the songs in it (their titles, artists, albums and cover pictures, from the files themselves) and keeps that list and small cover pictures in your browser, so the library opens quickly. Your music files are never uploaded or copied anywhere; songs play straight from the folder on your computer. The folder, the list and your queue stay on this computer and are not synced. Lyrics and covers that Metro Start finds are kept in this browser with the library; your music files are never changed. Stations you add to the radio are saved with your settings (and synced if you turned sync on).
 
 ## Alarms
 

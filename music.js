@@ -82,9 +82,13 @@ const Music = (() => {
     if (m.type !== 'state') return;
     // the player's report says nothing about the files; if it couldn't open a song, Chrome needs the person's OK
     state = m;
+    clock = { pos: m.position || 0, at: performance.now(), playing: !!m.playing && !m.buffering };
     if (m.needAccess) needAccess = true;
     paint();
   });
+  // the player reports about once a second; in between, count on from the last report (for lyrics)
+  let clock = { pos: 0, at: 0, playing: false };
+  const nowPos = () => clock.pos + (clock.playing ? (performance.now() - clock.at) / 1000 : 0);
   // the player isn't running yet (Chrome just started, or nothing played): show where things were left
   async function lastState() {
     let saved = null;
@@ -101,9 +105,10 @@ const Music = (() => {
     for (const t of tracks) {
       const k = albumKey(t);
       let a = albums.get(k);
-      if (!a) { a = { key: k, title: t.album, artist: t.albumArtist, year: t.year, art: t.art, tracks: [] }; albums.set(k, a); }
+      if (!a) { a = { key: k, title: t.album, artist: t.albumArtist, year: t.year, genre: t.genre, art: t.art, tracks: [] }; albums.set(k, a); }
       if (!a.art && t.art) a.art = t.art;
       if (!a.year && t.year) a.year = t.year;
+      if (!a.genre && t.genre) a.genre = t.genre;
       a.tracks.push(t);
       const ak = (t.albumArtist || '').toLowerCase();
       let r = artists.get(ak);
@@ -117,6 +122,8 @@ const Music = (() => {
     const artistList = [...artists.values()].map(r => ({ ...r, albums: [...r.albums].sort((x, y) => (x.year || 9999) - (y.year || 9999) || byName(x.title, y.title)) })).sort((x, y) => byName(x.name, y.name));
     const songs = [...tracks].sort((x, y) => byName(x.title, y.title));
     lib = { tracks: songs, albums: albumList, artists: artistList, byId: new Map(tracks.map(t => [t.id, t])), loaded: true };
+    if (view.album) view.album = albumList.find(x => x.key === view.album.key) || view.album;
+    if (view.artist) view.artist = artistList.find(x => x.key === view.artist.key) || view.artist;
   }
   async function loadLibrary() {
     try {
@@ -217,6 +224,7 @@ const Music = (() => {
     scanning = null;
     await loadLibrary();
     paint();
+    setTimeout(() => findInfo(), 500);
     toast(lib.tracks.length === 1 ? T('Your music: 1 song') : T('Your music: {n} songs', { n: lib.tracks.length }));
   }
   // the library from a list of files, for testing and for browsers without folder access
@@ -225,6 +233,202 @@ const Music = (() => {
     await MusicDB.putMany('tracks', records);
     await loadLibrary();
     paint();
+  }
+
+  // ---------- covers and details from MusicBrainz, for albums that have none (only after your OK)
+  let finding = null; // { done, total, found }
+  const findOn = () => settings.musicFindInfo !== false;
+  const albumsMissing = () => lib.albums.filter(a => !/^unknown album$/i.test(a.title || '') && (!a.art || !a.year));
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function turnOnFinding() {
+    updateSetting(st => { st.musicFindInfo = true; });
+    const ok = await MusicOnline.ask();
+    lastLibKey = ''; paint();
+    if (ok) findInfo(true);
+  }
+  async function findInfo(again) {
+    if (finding || !findOn() || !lib.tracks.length) return;
+    if (MusicOnline.allowed() === null) await MusicOnline.check();
+    if (MusicOnline.allowed() === false) { lastLibKey = ''; paint(); return; }
+    const month = 30 * 864e5;
+    const todo = [];
+    for (const a of albumsMissing()) {
+      const was = await MusicDB.get('kv', 'mbx:' + hash(a.key)).catch(() => null);
+      if (was && (!again || was.hit) && Date.now() - was.t < month) continue;
+      todo.push(a);
+    }
+    if (!todo.length) return;
+    finding = { done: 0, total: todo.length, found: 0 };
+    lastLibKey = ''; paint();
+    for (const a of todo) {
+      if (!findOn()) break;
+      try {
+        const info = await MusicOnline.album(a.title, a.artist);
+        const changed = [];
+        if (info) {
+          let artKey = a.art;
+          if (!artKey && info.cover) {
+            const small = await thumb(info.cover);
+            if (small) { artKey = 'art:' + hash(a.key); await MusicDB.put('art', small, artKey); artUrls.delete(artKey); }
+          }
+          for (const t of a.tracks) {
+            const n = { ...t };
+            if (!t.art && artKey) n.art = artKey;
+            if (!t.year && info.year) n.year = info.year;
+            if (!t.genre && info.genre) n.genre = info.genre;
+            if (n.art !== t.art || n.year !== t.year || n.genre !== t.genre) changed.push(n);
+          }
+        }
+        await MusicDB.put('kv', { t: Date.now(), hit: !!info }, 'mbx:' + hash(a.key));
+        if (changed.length) {
+          await MusicDB.putMany('tracks', changed);
+          finding.found++;
+          const fresh = new Map(changed.map(x => [x.id, x]));
+          build(lib.tracks.map(x => fresh.get(x.id) || x));
+        }
+      } catch (e) {
+        if (e.needsPermission) break;
+        if (e.status === 503) await sleep(5000); // MusicBrainz is busy: slow down
+      }
+      finding.done++;
+      lastLibKey = ''; paint();
+    }
+    const f = finding;
+    finding = null;
+    lastLibKey = ''; paint();
+    if (f && f.found) toast(f.found === 1 ? T('Found a cover and details for 1 album') : T('Found covers and details for {n} albums', { n: f.found }));
+  }
+  // pick your own picture for an album
+  function changeCover(a) {
+    const input = h('input', { type: 'file', accept: 'image/*', style: { display: 'none' } });
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      input.remove();
+      if (!file) return;
+      const small = await thumb(file);
+      if (!small) { toast(T('Couldn’t read that picture.')); return; }
+      const key = 'art:' + hash(a.key);
+      await MusicDB.put('art', small, key);
+      const old = artUrls.get(key); artUrls.delete(key); if (old) old.then(u => u && URL.revokeObjectURL(u));
+      const changed = a.tracks.map(t => ({ ...t, art: key }));
+      await MusicDB.putMany('tracks', changed);
+      const fresh = new Map(changed.map(x => [x.id, x]));
+      build(lib.tracks.map(x => fresh.get(x.id) || x));
+      lastLibKey = ''; paint();
+      toast(T('New cover for {x}', { x: a.title }));
+    });
+    document.body.append(input);
+    input.click();
+  }
+
+  // ---------- lyrics, when you ask for them: from a .lrc file next to the song, from inside the song, or from LRCLIB
+  let lyricsOn = (() => { try { return localStorage.getItem('metro:lyricsOn') === '1'; } catch { return false; } })();
+  let lyr = { id: '', status: '', lines: [], text: '', source: '', offset: 0 };
+  let lyricsBig = (() => { try { return localStorage.getItem('metro:lyricsBig') === '1'; } catch { return false; } })();
+  function fromKept(r) {
+    if (!r) return null;
+    if (r.kind === 'synced') return { status: 'synced', lines: MusicOnline.parseLrc(r.text), text: '', source: r.source };
+    if (r.kind === 'plain') return { status: 'plain', lines: [], text: MusicOnline.plainOf(r.text), source: r.source };
+    return { status: r.kind, lines: [], text: '', source: r.source };
+  }
+  async function localLyrics(t) {
+    if (!t.path) return null;
+    try {
+      const f = await MusicDB.file(t.path.replace(/\.[^./]+$/, '.lrc'));
+      const text = f ? await f.text() : '';
+      if (text.trim()) return fromKept({ kind: MusicOnline.isSynced(text) ? 'synced' : 'plain', text, source: 'file' });
+    } catch { /* no .lrc */ }
+    try {
+      const f = await MusicDB.file(t.path);
+      if (!f) return null;
+      const tags = await MusicTags.read(f, t.path);
+      if (tags.lyrics) return fromKept({ kind: MusicOnline.isSynced(tags.lyrics) ? 'synced' : 'plain', text: tags.lyrics, source: 'tags' });
+    } catch { /* can't read it */ }
+    return null;
+  }
+  async function loadLyrics(cur, ask) {
+    const id = cur.id;
+    lyr = { id, status: 'loading', lines: [], text: '', source: '', offset: 0 };
+    paintLyrics();
+    const t = lib.byId.get(id) || cur;
+    const finish = r => { if (lyr.id !== id) return; Object.assign(lyr, r); paintLyrics(); };
+    const off = await MusicDB.get('kv', 'lyroff:' + id).catch(() => 0);
+    lyr.offset = Number(off) || 0;
+    const local = await localLyrics(t);
+    if (local) return finish(local);
+    const kept = await MusicDB.get('kv', 'lyr:' + id).catch(() => null);
+    if (kept && (kept.kind !== 'none' || Date.now() - kept.t < 7 * 864e5)) return finish(fromKept(kept));
+    if (ask) await MusicOnline.ask();
+    if (MusicOnline.allowed() === null) await MusicOnline.check();
+    if (MusicOnline.allowed() === false) return finish({ status: 'permission' });
+    try {
+      const r = await MusicOnline.lrclib(t);
+      await MusicDB.put('kv', { ...r, t: Date.now() }, 'lyr:' + id).catch(() => {});
+      finish(fromKept(r));
+    } catch (e) { finish({ status: e.needsPermission ? 'permission' : 'offline' }); }
+  }
+  function toggleLyrics() {
+    lyricsOn = !lyricsOn;
+    try { localStorage.setItem('metro:lyricsOn', lyricsOn ? '1' : '0'); } catch { /* fine */ }
+    nowKey = ''; paint();
+  }
+  const SOURCE = { lrclib: 'Lyrics from LRCLIB', file: 'Lyrics from the .lrc file next to the song', tags: 'Lyrics from the song file' };
+  function paintLyrics() {
+    const box = ui && ui.now.querySelector('.mn-lyrics');
+    const cur = state && state.current;
+    if (!box || !cur) return;
+    if (lyr.id !== cur.id) { loadLyrics(cur); return; }
+    box.classList.toggle('big', lyricsBig);
+    const msg = (text, ...more) => h('div', { class: 'mn-ly-msg' }, h('p', {}, text), ...more);
+    let body;
+    if (lyr.status === 'loading') body = msg(T('Looking for lyrics…'));
+    else if (lyr.status === 'permission') body = msg(T('Lyrics come from LRCLIB, a free, open lyrics library. Chrome needs your OK for Metro Start to look songs up there: only the song’s title, artist, album and length are sent.'),
+      h('button', { type: 'button', class: 'mu-btn', onclick: () => loadLyrics(cur, true) }, T('Allow')));
+    else if (lyr.status === 'offline') body = msg(T('Couldn’t reach LRCLIB. Check your connection and try again.'), h('button', { type: 'button', class: 'mu-btn', onclick: () => loadLyrics(cur) }, T('Try again')));
+    else if (lyr.status === 'instrumental') body = msg(T('Instrumental: no words to show.'));
+    else if (lyr.status === 'none') body = msg(T('No lyrics found for this song.'), h('p', { class: 'mu-small' }, T('LRCLIB is a free, open lyrics library that anyone can add to.')));
+    else if (lyr.status === 'plain') body = h('div', { class: 'mn-ly-scroll plain' }, h('div', { class: 'mn-ly-plain' }, lyr.text));
+    else if (lyr.status === 'synced') {
+      const scroller = h('div', { class: 'mn-ly-scroll', onwheel: () => { lyrUserScroll = Date.now(); }, ontouchmove: () => { lyrUserScroll = Date.now(); } });
+      const list = h('div', { class: 'mn-ly-lines' });
+      lyr.lines.forEach((l, i) => list.append(h('button', { type: 'button', class: 'mn-ly-line' + (l.text ? '' : ' gap'), dataset: { i: String(i) },
+        onclick: () => { lyrUserScroll = 0; cmd('seek', { to: Math.max(0, l.t - lyr.offset) }); } }, l.text || '♪')));
+      scroller.append(list);
+      body = scroller;
+    }
+    const foot = ['synced', 'plain'].includes(lyr.status) ? h('div', { class: 'mn-ly-foot' },
+      h('span', { class: 'mn-ly-src' }, T(SOURCE[lyr.source] || 'Lyrics')),
+      h('span', { class: 'mn-ly-tools' },
+        h('button', { type: 'button', class: 'mu-link', 'aria-pressed': String(lyricsBig), onclick: () => { lyricsBig = !lyricsBig; try { localStorage.setItem('metro:lyricsBig', lyricsBig ? '1' : '0'); } catch {} box.classList.toggle('big', lyricsBig); lyrIdx = -2; } }, T(lyricsBig ? 'Smaller text' : 'Bigger text')),
+        lyr.status === 'synced' ? h('span', { class: 'mn-ly-nudge' }, T('Words early or late?'),
+          h('button', { type: 'button', class: 'mu-icon', 'aria-label': T('Show the words earlier'), title: T('Show the words earlier'), onclick: () => nudge(0.5) }, '−'),
+          h('span', { class: 'mn-ly-off' }, (lyr.offset > 0 ? '+' : '') + lyr.offset.toFixed(1) + 's'),
+          h('button', { type: 'button', class: 'mu-icon', 'aria-label': T('Show the words later'), title: T('Show the words later'), onclick: () => nudge(-0.5) }, '+')) : '')) : '';
+    box.replaceChildren(body || '', foot);
+    lyrIdx = -2;
+    tickLyrics();
+  }
+  function nudge(d) {
+    lyr.offset = Math.round((lyr.offset + d) * 10) / 10;
+    MusicDB.put('kv', lyr.offset, 'lyroff:' + lyr.id).catch(() => {});
+    const o = ui.now.querySelector('.mn-ly-off'); if (o) o.textContent = (lyr.offset > 0 ? '+' : '') + lyr.offset.toFixed(1) + 's';
+    lyrIdx = -2;
+  }
+  let lyrIdx = -2, lyrRaf = 0, lyrUserScroll = 0;
+  function tickLyrics() {
+    cancelAnimationFrame(lyrRaf);
+    const box = ui && !ui.now.hidden && ui.now.querySelector('.mn-lyrics .mn-ly-scroll:not(.plain)');
+    if (!box || lyr.status !== 'synced') return;
+    const pos = nowPos() + lyr.offset;
+    let i = -1;
+    for (let k = 0; k < lyr.lines.length; k++) { if (lyr.lines[k].t <= pos) i = k; else break; }
+    if (i !== lyrIdx) {
+      lyrIdx = i;
+      box.querySelectorAll('.mn-ly-line').forEach((el, k) => { el.classList.toggle('now', k === i); el.classList.toggle('past', k < i); });
+      const el = box.querySelector(`.mn-ly-line[data-i="${Math.max(0, i)}"]`);
+      if (el && Date.now() - lyrUserScroll > 4000) box.scrollTo({ top: el.offsetTop - box.clientHeight * 0.32, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    }
+    lyrRaf = requestAnimationFrame(tickLyrics);
   }
 
   // ---------- pictures
@@ -507,7 +711,7 @@ const Music = (() => {
     ui.now.hidden = true;
     ui.lib.hidden = false;
     // the library itself only redraws when what it shows changes (not on every second of playback)
-    const key = [view.pivot, view.album && view.album.key, view.artist && view.artist.key, lib.tracks.length, !!scanning, needAccess, hasFolder, radioFilter, myStations().length, radioSearch.q, rbAllowed, addPanel.open, state && state.error, radioSearch.busy, radioSearch.error, radioSearch.rows && radioSearch.rows.length, state && state.current && (state.current.id), state && state.playing].join('|');
+    const key = [view.pivot, view.album && view.album.key, view.artist && view.artist.key, lib.tracks.length, !!scanning, needAccess, hasFolder, radioFilter, myStations().length, radioSearch.q, rbAllowed, addPanel.open, finding && finding.done, MusicOnline.allowed(), findOn(), state && state.error, radioSearch.busy, radioSearch.error, radioSearch.rows && radioSearch.rows.length, state && state.current && (state.current.id), state && state.playing].join('|');
     paintBar();
     if (key === lastLibKey && !scanning) { // only the live label can have changed (tuning in → playing)
       const lv = ui.body.querySelector('.mu-station.on .mu-live');
@@ -531,6 +735,14 @@ const Music = (() => {
     const content = h('div', { class: 'mu-content' });
     if (needAccess && hasFolder && view.pivot !== 'radio') content.append(h('div', { class: 'mu-notice' }, h('span', {}, T('Chrome needs your OK to play from your music folder again.')), h('button', { type: 'button', class: 'mu-btn', onclick: allowAccess }, T('Allow'))));
     if (scanning) content.append(h('div', { class: 'mu-scan', role: 'status' }, T('Reading your music… {a} of {b}', { a: scanning.done, b: scanning.found })));
+    if (finding && view.pivot !== 'radio') content.append(h('div', { class: 'mu-scan mu-finding', role: 'status' }, h('i', { class: 'mu-spin', 'aria-hidden': 'true' }), T('Finding covers and details… {a} of {b} albums', { a: finding.done, b: finding.total })));
+    else if (!scanning && view.pivot !== 'radio' && !view.album && lib.tracks.length && findOn() && MusicOnline.allowed() === false) {
+      const n = albumsMissing().filter(a => !a.art).length;
+      if (n) content.append(h('div', { class: 'mu-notice mu-find-offer' },
+        h('span', {}, n === 1 ? T('1 album has no cover. Metro Start can find covers and missing details on MusicBrainz, a free, open music encyclopedia.') : T('{n} albums have no cover. Metro Start can find covers and missing details on MusicBrainz, a free, open music encyclopedia.', { n })),
+        h('button', { type: 'button', class: 'mu-btn', onclick: () => turnOnFinding() }, T('Find them')),
+        h('button', { type: 'button', class: 'mu-btn ghost', onclick: () => { updateSetting(st => { st.musicFindInfo = false; }); lastLibKey = ''; paint(); } }, T('Not now'))));
+    }
     if (view.pivot === 'radio') content.append(radioView());
     else if (!lib.tracks.length) content.append(emptyView());
     else if (view.album) content.append(albumView(view.album));
@@ -555,6 +767,8 @@ const Music = (() => {
     const r = e.currentTarget.getBoundingClientRect();
     showMenu(r.left, r.bottom + 4, [
       { label: 'Look for new songs', action: rescan },
+      findOn() ? { label: 'Stop finding covers and details', action: () => { updateSetting(st => { st.musicFindInfo = false; }); lastLibKey = ''; paint(); } }
+        : { label: 'Find missing covers and details', action: () => turnOnFinding() },
       { label: 'Choose another folder…', action: chooseFolder },
       '-',
       { label: 'Forget this folder', danger: true, action: async () => { await MusicDB.clear('tracks'); await MusicDB.clear('art'); await MusicDB.del('kv', 'root'); hasFolder = false; needAccess = false; await loadLibrary(); lastLibKey = ''; paint(); } },
@@ -597,10 +811,11 @@ const Music = (() => {
   function albumView(a) {
     const total = a.tracks.reduce((s, t) => s + (t.duration || 0), 0);
     return h('div', { class: 'mu-detail mu-album-detail' },
-      cover(a.art, a.title, 260, 'mu-detail-art'),
+      h('div', { class: 'mu-detail-side' }, cover(a.art, a.title, 260, 'mu-detail-art'),
+        h('button', { type: 'button', class: 'mu-link mu-change-cover', onclick: () => changeCover(a) }, T('Change cover…'))),
       h('div', { class: 'mu-detail-main' },
         h('h2', { class: 'mu-detail-title' }, a.title),
-        h('div', { class: 'mu-detail-sub' }, [a.artist, a.year || '', `${a.tracks.length === 1 ? T('1 song') : T('{n} songs', { n: a.tracks.length })}${total ? ' · ' + fmt(total) : ''}`].filter(Boolean).join(' · ')),
+        h('div', { class: 'mu-detail-sub' }, [a.artist, a.year || '', a.genre || '', `${a.tracks.length === 1 ? T('1 song') : T('{n} songs', { n: a.tracks.length })}${total ? ' · ' + fmt(total) : ''}`].filter(Boolean).join(' · ')),
         h('div', { class: 'mu-detail-actions' },
           h('button', { type: 'button', class: 'mu-btn', onclick: () => playList(a.tracks, 0, false), html: I.play + `<span>${escapeText(T('play'))}</span>` }),
           h('button', { type: 'button', class: 'mu-btn ghost', onclick: () => playList(a.tracks, -1, true), html: I.shuffle + `<span>${escapeText(T('shuffle'))}</span>` })),
@@ -904,7 +1119,9 @@ const Music = (() => {
     ui.now.hidden = false;
     const cur = state && state.current;
     if (!cur) { view.now = false; paintLibrary(); return; }
-    const key = [cur.id, isLive(), isLive() && isSaved(cur), state.index, state.queueLength, (state.upNext || []).map(u => u.id).join(), state.shuffle, state.repeat].join('|');
+    const showLyrics = lyricsOn && !isLive();
+    ui.now.classList.toggle('lyrics-on', showLyrics);
+    const key = [cur.id, showLyrics, isLive(), isLive() && isSaved(cur), state.index, state.queueLength, (state.upNext || []).map(u => u.id).join(), state.shuffle, state.repeat].join('|');
     if (key !== nowKey) {
       nowKey = key;
       const big = isLive() ? cur.name : cur.artist;
@@ -914,7 +1131,10 @@ const Music = (() => {
         h('div', { class: 'mn-big', 'aria-hidden': 'true' }, String(big || '').toLowerCase()),
         h('div', { class: 'mn-top' },
           h('button', { type: 'button', class: 'mu-back', onclick: back, html: I.back + `<span>${escapeText(T('music'))}</span>` }),
-          h('span', { class: 'mn-kicker' }, T(isLive() ? 'radio' : 'now playing'))),
+          h('span', { class: 'mn-topright' },
+            h('span', { class: 'mn-kicker' }, T(isLive() ? 'radio' : 'now playing')),
+            isLive() ? '' : h('button', { type: 'button', class: 'mn-lyrics-btn' + (lyricsOn ? ' on' : ''), 'aria-pressed': String(lyricsOn), title: T('Lyrics (L)'),
+              html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/></svg>' + `<span>${escapeText(T('lyrics'))}</span>`, onclick: toggleLyrics }))),
         h('div', { class: 'mn-main' },
           isLive() ? stationArt(cur, 'mn-art') : cover(cur.art, cur.album, 0, 'mn-art'),
           h('div', { class: 'mn-info' },
@@ -934,11 +1154,12 @@ const Music = (() => {
               isLive() ? '' : h('button', { type: 'button', class: 'mu-icon mn-small' + (state.repeat !== 'off' ? ' on' : ''), 'aria-label': T(state.repeat === 'one' ? 'Repeat one' : state.repeat === 'all' ? 'Repeat all' : 'Repeat is off'), title: T(state.repeat === 'one' ? 'Repeat one' : state.repeat === 'all' ? 'Repeat all' : 'Repeat is off'), onclick: () => cmd('repeat'), html: I.repeat + (state.repeat === 'one' ? '<b class="mn-one">1</b>' : '') }),
               h('span', { class: 'mn-vol' }, h('span', { class: 'mn-vol-icon', html: I.vol }),
                 h('input', { type: 'range', class: 'mn-volume', min: '0', max: '100', value: String(Math.round((state.volume ?? 1) * 100)), 'aria-label': T('Volume'), oninput: e => cmd('volume', { value: e.target.value / 100 }) })))),
-          isLive() ? h('div', { class: 'mn-next' }) : h('div', { class: 'mn-next' },
+          isLive() ? h('div', { class: 'mn-next' }) : showLyrics ? h('div', { class: 'mn-lyrics', 'aria-live': 'off' }) : h('div', { class: 'mn-next' },
             h('div', { class: 'mn-next-h' }, T('up next')),
             ...(state.upNext || []).map(u => h('button', { type: 'button', class: 'mn-next-item', onclick: () => cmd('jump', { index: u.queueIndex }) }, h('span', { class: 'mn-next-title' }, u.title), h('span', { class: 'mn-next-meta' }, `${u.artist}${u.duration ? ' · ' + fmt(u.duration) : ''}`))),
             state.queueLength - state.index - 1 > (state.upNext || []).length ? h('div', { class: 'mn-next-more' }, T('+ {n} more in the queue', { n: state.queueLength - state.index - 1 - (state.upNext || []).length })) : '',
             !(state.upNext || []).length ? h('div', { class: 'mn-next-more' }, T('Nothing after this song.')) : '')));
+      if (showLyrics) paintLyrics();
     }
     // the parts that change every second
     const d = state.duration || 0;
@@ -959,9 +1180,12 @@ const Music = (() => {
       if (e.target.closest('input, textarea, select, form')) return;
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); back(); }
       else if (e.key === ' ' && !e.target.closest('button')) { e.preventDefault(); toggle(); }
+      else if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.altKey && view.now && state && state.current && !isLive()) { e.preventDefault(); toggleLyrics(); }
     });
+    MusicOnline.onChange(ok => { lastLibKey = ''; nowKey = ''; paint(); if (ok) findInfo(); });
     await loadLibrary();
     if (!state) state = await lastState();
+    setTimeout(() => findInfo(), 2500); // covers for albums without one, if you said OK
     if (canAsk()) {
       checkRb();
       if (chrome.permissions.onAdded) { chrome.permissions.onAdded.addListener(() => checkRb()); chrome.permissions.onRemoved.addListener(() => checkRb()); }
@@ -976,5 +1200,5 @@ const Music = (() => {
   }
   const isOpen = () => !!ui && !ui.overlay.hidden;
 
-  return { init, tileEl, onTileClick, tileMenuItems, openPlayer, closePlayer, back, isOpen, toggle, chooseFolder, STATIONS, _lib: () => lib, _state: () => state, _view: () => view, _addTracksForTest: addTracksForTest, _scan: scan, _cmd: cmd, _build: build, _find: findStations, _addPanel: () => addPanel, _radioSearch: () => radioSearch, _lookUp: lookUp, _info: infoCache };
+  return { init, tileEl, onTileClick, tileMenuItems, openPlayer, closePlayer, back, isOpen, toggle, chooseFolder, STATIONS, _lib: () => lib, _state: () => state, _view: () => view, _addTracksForTest: addTracksForTest, _scan: scan, _cmd: cmd, _build: build, _find: findStations, _findInfo: findInfo, _lyr: () => lyr, _nowPos: () => nowPos(), _addPanel: () => addPanel, _radioSearch: () => radioSearch, _lookUp: lookUp, _info: infoCache };
 })();

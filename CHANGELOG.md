@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.25.0
+- Synced lyrics: Now playing has a lyrics button (or press L). The song, cover and controls move to the left and the words scroll on the right in time with the song: the line being sung is big and marked in magenta, lines already sung fade, and selecting a line jumps there. Bigger text, and a nudge (±0.5 s, kept per song) for words that come early or late. Lyrics stay on for the next songs until you turn them off.
+  - Where lyrics come from: a .lrc file next to the song (same name), lyrics stored inside the song (MP3 USLT or a TXXX "lyrics" frame, M4A, FLAC, OGG and Opus), or LRCLIB, a free, open lyrics library, looked up only when you open lyrics for a song, and only after Chrome asks for your OK once. Only the song's title, artist, album and length are sent. Lyrics found are kept in this browser so they're not looked up again. Plain (unsynced) lyrics show as a page you can scroll; instrumentals and songs with no lyrics say so.
+- Covers and details for your albums: albums without a cover get one from MusicBrainz and the Cover Art Archive (500px, kept small in this browser), and a missing year or genre is filled in. Matches must be the same album by the same artist; what your files say is never replaced, and your files are never changed. It runs in the background after you say OK (a one-line offer in your library, or Find missing covers and details in the folder menu), at MusicBrainz's pace of one request a second, and each album is looked up once a month at most. Stop finding covers and details turns it off.
+- Change cover…: pick your own picture for any album, on its page.
+- Album pages show the genre.
+
 ## 1.24.1
 - Find any station: radio has a search box. Type a station's name, call letters, city or a style, and Metro Start looks it up in radio-browser.info, a free, open, community-kept list of stations. Results show each station's logo, place, style and quality; select one to listen and + to keep it in your stations. Only stations with a secure (https) stream that Chrome can play are shown. The first time, Chrome may ask for your OK to reach the list.
 - Station logos: stations, including the ones you added before, show their logo on their tile, the Music tile, the mini player and Now playing. Logos are looked up once and kept on this computer.

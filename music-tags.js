@@ -64,6 +64,19 @@ const MusicTags = (() => {
       if (ver === 4 && (fflags & 0x02)) f = unsync(f);
       if (ver === 4 && (fflags & 0x01)) f = f.subarray(4); // data length indicator
       if (map[id]) { if (!t[map[id]]) t[map[id]] = textOf(f.subarray(1), f[0]); continue; }
+      if ((id === 'TXXX' || id === 'TXX') && !t.lyrics && f.length > 3) { // some programs keep lyrics in a user text frame
+        const enc = f[0];
+        const e = termIndex(f, 1, enc);
+        const desc = textOf(f.subarray(1, e), enc).toLowerCase();
+        if (/^(unsynced ?)?lyrics(-[a-z]{3})?$/.test(desc)) t.lyrics = textOf(f.subarray(e + (enc === 1 || enc === 2 ? 2 : 1)), enc);
+        continue;
+      }
+      if ((id === 'USLT' || id === 'ULT') && !t.lyrics && f.length > 5) { // unsynced lyrics: encoding, language, description, text
+        const enc = f[0];
+        const e = termIndex(f, 4, enc);
+        t.lyrics = textOf(f.subarray(e + (enc === 1 || enc === 2 ? 2 : 1)), enc);
+        continue;
+      }
       if ((id === 'APIC' || id === 'PIC') && !t.picture) {
         const enc = f[0];
         let p = 1, mime;
@@ -126,13 +139,14 @@ const MusicTags = (() => {
     const meta = udta && kids(udta.s, udta.e).find(a => a.type === 'meta');
     const ilst = meta && kids(meta.s + 4, meta.e).find(a => a.type === 'ilst');
     if (!ilst) return t;
-    const names = { '©nam': 'title', '©ART': 'artist', 'aART': 'albumArtist', '©alb': 'album', '©gen': 'genre', '©day': 'year' };
+    const names = { '©nam': 'title', '©ART': 'artist', 'aART': 'albumArtist', '©alb': 'album', '©gen': 'genre', '©day': 'year', '©lyr': 'lyrics' };
     for (const item of kids(ilst.s, ilst.e)) {
       const data = kids(item.s, item.e).find(a => a.type === 'data');
       if (!data) continue;
       const kind = u32(b, data.s) & 0xffffff;
       const payload = b.subarray(data.s + 8, data.e);
-      if (names[item.type]) t[names[item.type]] = clean(td8.decode(payload));
+      if (item.type === '©lyr') t.lyrics = td8.decode(payload);
+      else if (names[item.type]) t[names[item.type]] = clean(td8.decode(payload));
       else if (item.type === 'trkn' && payload.length >= 4) t.track = String((payload[2] << 8) | payload[3]);
       else if (item.type === 'disk' && payload.length >= 4) t.disc = String((payload[2] << 8) | payload[3]);
       else if (item.type === 'gnre' && payload.length >= 2) t.genre = t.genre || GENRES[((payload[0] << 8) | payload[1]) - 1] || '';
@@ -153,6 +167,7 @@ const MusicTags = (() => {
       if (eq < 0) continue;
       const key = s.slice(0, eq).toUpperCase(), val = s.slice(eq + 1);
       if (VC[key] && !t[VC[key]]) t[VC[key]] = clean(val);
+      if ((key === 'LYRICS' || key === 'UNSYNCEDLYRICS') && !t.lyrics) t.lyrics = val;
       if (key === 'METADATA_BLOCK_PICTURE' && !t.picture) {
         try { const bin = Uint8Array.from(atob(val), c => c.charCodeAt(0)); t.picture = flacPicture(bin); } catch { /* skip */ }
       }
@@ -276,6 +291,7 @@ const MusicTags = (() => {
       genre: (t.genre || '').trim(), year: num(t.year),
       duration: t.duration && isFinite(t.duration) ? Math.round(t.duration) : 0,
       picture: t.picture || null,
+      lyrics: typeof t.lyrics === 'string' ? t.lyrics.replace(/\r\n?/g, '\n').replace(/\u0000+$/, '').trim() : '',
     };
   }
 
