@@ -482,6 +482,7 @@ const Music = (() => {
     if (view.album && view.albumFromArtist) { view.album = null; view.albumFromArtist = false; paint(); return; }
     if (view.album || view.artist) { view.album = null; view.artist = null; paint(); return; }
     if (view.pivot === 'radio' && radioSearch.q) { clearSearch(); return; }
+    if (view.pivot === 'radio' && addPanel.open) { closeAdd(); return; }
     closePlayer();
   }
   let paintQueued = false;
@@ -506,11 +507,13 @@ const Music = (() => {
     ui.now.hidden = true;
     ui.lib.hidden = false;
     // the library itself only redraws when what it shows changes (not on every second of playback)
-    const key = [view.pivot, view.album && view.album.key, view.artist && view.artist.key, lib.tracks.length, !!scanning, needAccess, hasFolder, radioFilter, myStations().length, radioSearch.q, rbAllowed, radioSearch.busy, radioSearch.error, radioSearch.rows && radioSearch.rows.length, state && state.current && (state.current.id), state && state.playing].join('|');
+    const key = [view.pivot, view.album && view.album.key, view.artist && view.artist.key, lib.tracks.length, !!scanning, needAccess, hasFolder, radioFilter, myStations().length, radioSearch.q, rbAllowed, addPanel.open, state && state.error, radioSearch.busy, radioSearch.error, radioSearch.rows && radioSearch.rows.length, state && state.current && (state.current.id), state && state.playing].join('|');
     paintBar();
     if (key === lastLibKey && !scanning) { // only the live label can have changed (tuning in → playing)
       const lv = ui.body.querySelector('.mu-station.on .mu-live');
       if (lv && state) lv.lastChild.textContent = state.playing ? (state.buffering ? T('TUNING IN…') : T('LIVE · PLAYING')) : T('PAUSED');
+      const pv = ui.body.querySelector('.mu-pv-live');
+      if (pv && state) pv.lastChild.textContent = previewLabel();
       return;
     }
     lastLibKey = key;
@@ -647,9 +650,10 @@ const Music = (() => {
           onclick: () => { const before = myStations(); updateSetting(st => { st.radioStations = before.filter(x => x.id !== s.id); }); lastLibKey = ''; paint(); toast(T('Removed {x}', { x: s.name }), { label: T('Undo'), run: () => { updateSetting(st => { st.radioStations = before; }); lastLibKey = ''; paint(); } }); } })));
     }
     grid.append(addStationCard());
+    const panel = addPanel.open ? addPanelEl() : '';
     const offer = rbAllowed === false ? h('p', { class: 'mu-small mu-rb-offer' }, T('Station logos and search come from radio-browser.info, a free, open list of stations.'), ' ',
       h('button', { type: 'button', class: 'mu-link', onclick: () => askRb() }, T('Turn them on'))) : '';
-    return h('div', {}, searchForm(), offer, filters, grid, h('p', { class: 'mu-small mu-radio-note' }, T('Stations play straight from each broadcaster. Support the ones you enjoy.')));
+    return h('div', {}, searchForm(), offer, filters, grid, panel, h('p', { class: 'mu-small mu-radio-note' }, T('Stations play straight from each broadcaster. Support the ones you enjoy.')));
   }
   function stationIcon(s) {
     if (!s.logo) return h('span', { class: 'mu-station-icon', html: I.radio });
@@ -670,6 +674,7 @@ const Music = (() => {
     form.addEventListener('submit', e => {
       e.preventDefault();
       const q = input.value;
+      if (/^https?:\/\//i.test(q.trim())) { radioSearch.draft = ''; clearSearch(); openAdd(q.trim()); return; }
       if (rbAllowed === false) { radioSearch.draft = q; askRb(() => findStations(q)); return; }
       findStations(q);
     });
@@ -761,26 +766,117 @@ const Music = (() => {
     updateSetting(x => { x.radioStations = [...myStations().filter(y => urlKey(y.url) !== urlKey(s.url)), st].slice(-50); });
     return st;
   }
+  // Add a station: a tile like the others, which opens a panel under the stations. Paste a stream address and
+  // Metro Start checks it, fills in the name and logo from the station list, and lets you listen before you keep it.
+  const addPanel = { open: false, url: '', name: '', nameTouched: false, found: null, status: '', focus: '' };
   function addStationCard() {
-    const card = h('form', { class: 'mu-station mu-add' });
-    const name = h('input', { class: 'text', placeholder: T('Station name'), 'aria-label': T('Station name'), maxlength: '60' });
-    const url = h('input', { class: 'text', placeholder: 'https://…', 'aria-label': T('Stream address'), inputmode: 'url', maxlength: '500' });
-    card.append(h('span', { class: 'mu-station-icon', html: I.plus }), h('span', { class: 'mu-station-name' }, T('Add a station')), name, url,
-      h('button', { type: 'submit', class: 'mu-btn small' }, T('Add')));
-    card.addEventListener('keydown', e => e.stopPropagation());
-    card.addEventListener('submit', e => {
-      e.preventDefault();
-      const u = url.value.trim();
-      if (!/^https:\/\/[^\s]+$/i.test(u)) { toast(T(/^http:/i.test(u) ? 'Use the station’s https:// address: Chrome won’t play plain http:// here.' : 'Paste the station’s stream address, starting with https://')); url.focus(); return; }
-      const nm = name.value.trim().slice(0, 60) || prettyName(u);
-      const s = { id: 'my-' + uid(), name: nm, url: u, kind: hostOf(u), color: colorFor(nm) };
-      updateSetting(st => { st.radioStations = [...myStations(), s].slice(-50); });
+    return h('button', { type: 'button', class: 'mu-station mu-add-tile' + (addPanel.open ? ' open' : ''), 'aria-expanded': String(addPanel.open),
+      onclick: () => (addPanel.open ? closeAdd() : openAdd()) },
+      h('span', { class: 'mu-add-plus', html: I.plus }), h('span', { class: 'mu-add-label' }, T('Add a station')));
+  }
+  function openAdd(url) {
+    Object.assign(addPanel, { open: true, focus: 'url' });
+    if (url != null) { Object.assign(addPanel, { url, name: '', nameTouched: false, found: null, status: '' }); checkAddress(); }
+    lastLibKey = ''; paint();
+    requestAnimationFrame(() => { const el = ui.body.querySelector('.mu-addpanel'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+  }
+  function closeAdd() { Object.assign(addPanel, { open: false, url: '', name: '', nameTouched: false, found: null, status: '' }); lastLibKey = ''; paint(); }
+  const previewOf = () => {
+    const u = addPanel.url.trim();
+    const f = addPanel.found;
+    const name = addPanel.name.trim().slice(0, 60) || (f && f.name) || prettyName(u);
+    return { id: 'add-' + urlKey(u), name, url: u, kind: (f && f.kind) || hostOf(u), logo: (f && f.logo) || '', quality: (f && f.quality) || '', uuid: (f && f.uuid) || '', color: colorFor(name) };
+  };
+  let checkSeq = 0;
+  let checkTimer = 0;
+  function checkAddress() {
+    clearTimeout(checkTimer);
+    const u = addPanel.url.trim();
+    addPanel.found = null;
+    if (!addPanel.nameTouched) addPanel.name = ''; // a name we filled in belongs to the old address
+    if (!u) { addPanel.status = ''; refreshAdd(); return; }
+    if (/^http:\/\//i.test(u)) { addPanel.status = 'http'; refreshAdd(); return; }
+    if (!https(u)) { addPanel.status = 'bad'; refreshAdd(); return; }
+    if (/\.(m3u8|pls|m3u)(\?|$)/i.test(u)) { addPanel.status = 'playlist'; refreshAdd(); return; }
+    if (rbAllowed === false) { addPanel.status = 'ok-unchecked'; refreshAdd(); return; }
+    addPanel.status = 'checking'; refreshAdd();
+    const seq = ++checkSeq;
+    checkTimer = setTimeout(async () => {
+      let hit = null;
+      try { hit = (await rb('/json/stations/byurl?url=' + encodeURIComponent(u))).find(r => r && !r.hls) || null; } catch { hit = null; }
+      if (seq !== checkSeq) return;
+      const d = hit && fromDirectory({ ...hit, url: u });
+      addPanel.found = d || null;
+      addPanel.status = d ? 'found' : 'ok';
+      if (d && d.logo) saveInfo(u, { logo: d.logo, kind: d.kind });
+      if (d && !addPanel.nameTouched) addPanel.name = d.name;
+      refreshAdd();
+    }, 450);
+  }
+  // redraw just the panel, keeping the cursor where it was
+  function refreshAdd() {
+    const old = ui && ui.body.querySelector('.mu-addpanel');
+    if (!old) return;
+    const a = document.activeElement;
+    const field = a && a.dataset && a.dataset.field;
+    const caret = field && a.selectionStart;
+    const fresh = addPanelEl();
+    old.replaceWith(fresh);
+    if (field) { const f = fresh.querySelector(`[data-field="${field}"]`); if (f) { f.focus(); try { f.setSelectionRange(caret, caret); } catch {} } }
+  }
+  const previewLabel = () => (state.error ? T('THIS STREAM ISN’T PLAYING') : state.playing ? (state.buffering ? T('TUNING IN…') : T('LIVE · PLAYING A PREVIEW')) : T('PAUSED'));
+  function addPanelEl() {
+    const a = document.activeElement;
+    if (a && a.closest && a.closest('.mu-addpanel') && a.dataset.field && !addPanel.focus) addPanel.focus = a.dataset.field;
+    const p = previewOf();
+    const valid = ['ok', 'found', 'ok-unchecked', 'checking'].includes(addPanel.status);
+    const playingHere = valid && isLive() && state.current && urlKey(state.current.url) === urlKey(p.url);
+    const saved = valid && isSaved(p);
+    const url = h('input', { class: 'mu-field', 'data-field': 'url', type: 'url', inputmode: 'url', maxlength: '500', placeholder: 'https://…', value: addPanel.url, 'aria-label': T('Stream address'),
+      oninput: e => { addPanel.url = e.currentTarget.value; checkAddress(); } });
+    const name = h('input', { class: 'mu-field', 'data-field': 'name', maxlength: '60', placeholder: T('We’ll fill it in'), value: addPanel.name, 'aria-label': T('Name'),
+      oninput: e => { addPanel.name = e.currentTarget.value; addPanel.nameTouched = true; const n = panel.querySelector('.mu-pv-name'); if (n) n.textContent = previewOf().name; } });
+    const status = {
+      '': h('span', {}, T('Paste the station’s stream address. It starts with https://')),
+      http: h('span', { class: 'warn' }, T('Use the station’s https:// address: Chrome won’t play plain http:// here.')),
+      bad: h('span', { class: 'warn' }, T('That doesn’t look like a stream address. It starts with https://')),
+      playlist: h('span', { class: 'warn' }, T('That’s a playlist file, not the stream. Open it in a text editor and copy the https:// address inside.')),
+      checking: h('span', {}, T('Checking the station list…')),
+      found: h('span', { class: 'good', html: CHECK + escapeText(T('Found it: {x}', { x: [p.name, addPanel.found && addPanel.found.kind].filter(Boolean).join(', ') })) }),
+      ok: h('span', {}, T('Not in the station list, so name it yourself. Select Listen to check that it plays.')),
+      'ok-unchecked': h('span', {}, T('Name it yourself, or '), h('button', { type: 'button', class: 'mu-link', onclick: () => askRb(() => checkAddress()) }, T('turn on station logos')), T(' to have it filled in.')),
+    }[addPanel.status] || '';
+    const save = () => {
+      if (!valid) { refreshAdd(); const f = panel.querySelector('[data-field="url"]'); if (f) f.focus(); return; }
+      const st = saveStation(previewOf()); // what's in the boxes now, not when the panel was drawn
+      toast(T('Added {x} to your stations', { x: st.name }));
+      const wasPlaying = isLive() && state.current && urlKey(state.current.url) === urlKey(st.url);
       radioFilter = 'mine';
-      lastLibKey = '';
-      paint();
-      playStation(s);
-    });
-    return card;
+      closeAdd();
+      if (!wasPlaying) playStation(st);
+    };
+    const panel = h('form', { class: 'mu-addpanel', 'aria-label': T('Add a station') },
+      h('div', { class: 'mu-ap-head' }, h('h3', {}, T('add a station')),
+        h('button', { type: 'button', class: 'mu-ap-close', 'aria-label': T('Close'), title: T('Close'), html: I.x, onclick: closeAdd })),
+      h('div', { class: 'mu-ap-fields' },
+        h('label', { class: 'mu-ap-field' }, h('span', { class: 'mu-ap-label' }, T('Stream address')), url, h('span', { class: 'mu-ap-status' }, status)),
+        h('label', { class: 'mu-ap-field' }, h('span', { class: 'mu-ap-label' }, T('Name')), name,
+          h('span', { class: 'mu-ap-status' }, addPanel.found && !addPanel.nameTouched ? T('Filled in from the station list. Change it if you like.') : T('Optional')))),
+      valid ? h('div', { class: 'mu-preview', style: { background: p.color } },
+        p.logo ? h('img', { class: 'mu-pv-logo', src: p.logo, alt: '', referrerpolicy: 'no-referrer', onerror: e => e.currentTarget.replaceWith(h('span', { class: 'mu-pv-logo icon', html: I.radio })) }) : h('span', { class: 'mu-pv-logo icon', html: I.radio }),
+        h('div', { class: 'mu-pv-text' },
+          playingHere ? h('span', { class: 'mu-pv-live' }, h('i'), previewLabel()) : '',
+          h('span', { class: 'mu-pv-name' }, p.name),
+          h('span', { class: 'mu-pv-kind' }, [p.kind, p.quality].filter(Boolean).join(' · '))),
+        h('div', { class: 'mu-pv-buttons' },
+          h('button', { type: 'button', class: 'mu-keep', html: (playingHere && state.playing ? I.stop : I.play) + `<span>${escapeText(playingHere && state.playing ? T('Stop') : T('Listen'))}</span>`,
+            onclick: () => (playingHere && state.playing ? cmd('toggle') : playStation(previewOf())) }),
+          h('button', { type: 'submit', class: 'mu-keep solid' + (saved ? ' done' : ''), disabled: saved, html: (saved ? CHECK : I.plus) + `<span>${escapeText(saved ? T('In my stations') : T('Add to my stations'))}</span>` }))) : '',
+      h('p', { class: 'mu-small mu-ap-tip' }, T('Where do I find this? On the station’s website, look for “listen in another player” or “stream links”. Or search for the station above.')));
+    panel.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeAdd(); return; } e.stopPropagation(); });
+    panel.addEventListener('submit', e => { e.preventDefault(); save(); });
+    if (addPanel.focus) { const which = addPanel.focus; addPanel.focus = ''; requestAnimationFrame(() => { const f = panel.querySelector(`[data-field="${which}"]`); if (f && panel.isConnected) f.focus(); }); }
+    return panel;
   }
 
   // the playing bar along the bottom of the library
@@ -880,5 +976,5 @@ const Music = (() => {
   }
   const isOpen = () => !!ui && !ui.overlay.hidden;
 
-  return { init, tileEl, onTileClick, tileMenuItems, openPlayer, closePlayer, back, isOpen, toggle, chooseFolder, STATIONS, _lib: () => lib, _state: () => state, _view: () => view, _addTracksForTest: addTracksForTest, _scan: scan, _cmd: cmd, _build: build, _find: findStations, _radioSearch: () => radioSearch, _lookUp: lookUp, _info: infoCache };
+  return { init, tileEl, onTileClick, tileMenuItems, openPlayer, closePlayer, back, isOpen, toggle, chooseFolder, STATIONS, _lib: () => lib, _state: () => state, _view: () => view, _addTracksForTest: addTracksForTest, _scan: scan, _cmd: cmd, _build: build, _find: findStations, _addPanel: () => addPanel, _radioSearch: () => radioSearch, _lookUp: lookUp, _info: infoCache };
 })();

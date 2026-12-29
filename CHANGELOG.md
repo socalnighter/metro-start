@@ -6,6 +6,7 @@
 - Stations you add get a Metro colour of their own instead of grey.
 - Three Los Angeles stations join the presets: 102.7 KIIS FM (pop), ALT 98.7 (alternative rock) and KFI AM 640 (news and talk), with new pop, rock and talk filters. Filters only show the styles you have stations for.
 - Esc in a station search goes back to your stations.
+- A new Add a station: a tile the same size as the stations opens a panel under them. Paste a stream address and Metro Start checks it (plain http, playlist files and typos are explained), finds the station in the list to fill in its name and logo, and shows a preview card where you can Listen first and then Add to my stations. Pasting an address into the search box opens it too, and Esc closes it.
 - Add to my stations: when a station you found is playing, its tile, Now playing and the playing bar have an Add to my stations button, and the mini player on Start has a +. Once it's kept they say In my stations.
 - Switching stations or songs quickly no longer counts the one you left as a failure, and a station that won't play no longer leaves a warning on the extensions page (the station's tile already says it isn't playing).
 - The playing station's label now switches from Tuning in… to Live · playing as soon as the sound starts.

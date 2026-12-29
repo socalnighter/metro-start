@@ -57,6 +57,7 @@ def rb_mock(u):
     st=lambda name,url,fav='',**k: {"stationuuid":"u-"+name.lower().replace(' ','-'),"name":name,"url":url,"url_resolved":k.get('res',url),"favicon":fav,"tags":k.get('tags',''),"state":k.get('state',''),"countrycode":k.get('cc','US'),"codec":k.get('codec','AAC'),"bitrate":k.get('br',128),"hls":k.get('hls',0)}
     if path.startswith('/json/url/'): return {"ok":True}
     if path=='/json/stations/byurl':
+        if q.get('url',[''])[0]=='https://found.test.example/live': return [st('Found FM','https://found.test.example/live','https://img.test.example/found.png',tags='rock',state='Texas')]
         if q.get('url',[''])[0]=='https://stream.revma.ihrhls.com/zc177': return [st('KFI','https://stream.revma.ihrhls.com/zc177','https://img.test.example/kfi.png',tags='news,talk',state='California')]
         return []
     name=q.get('name',[''])[0]; tag=q.get('tag',[''])[0]
@@ -1015,7 +1016,7 @@ async def main():
         await pz.click(".tile.music-tile", position={"x":40,"y":40}); await pz.wait_for_timeout(400)
         check("music: with no folder it opens on radio", await pz.evaluate("Music.isOpen() && Music._view().pivot==='radio'"))
         st=await pz.evaluate("[...document.querySelectorAll('.mu-station-name')].map(e=>e.textContent)")
-        check("radio: twelve stations to start with, the Los Angeles ones included, and Add a station", len(st)==13 and st[0]=="Radio Paradise" and st[-1]=="Add a station" and {"102.7 KIIS FM","ALT 98.7","KFI AM 640"}<=set(st), st)
+        check("radio: twelve stations to start with, the Los Angeles ones included, and Add a station", len(st)==12 and st[0]=="Radio Paradise" and "Add a station" in await pz.text_content(".mu-stations .mu-add-tile") and {"102.7 KIIS FM","ALT 98.7","KFI AM 640"}<=set(st), st)
         check("radio: filters for the styles there are stations for", await pz.evaluate("[...document.querySelectorAll('.mu-filter')].map(e=>e.textContent)")==["all","pop","rock","chill","eclectic","jazz","classical","talk"])
         await pz.wait_for_timeout(600)
         logos=await pz.evaluate("Object.fromEntries([...document.querySelectorAll('.mu-station')].filter(e=>e.querySelector('.mu-station-logo')).map(e=>[e.querySelector('.mu-station-name').textContent,e.querySelector('.mu-station-logo').getAttribute('src')]))")
@@ -1025,7 +1026,7 @@ async def main():
         check("radio: no new lookups on repaint", len(RB_CALLS)==n_rb, RB_CALLS[n_rb:])
         check("radio: every preset is https", await pz.evaluate("Music.STATIONS.every(s=>s.url.startsWith('https://'))"))
         await pz.click(".mu-filter >> text=jazz"); await pz.wait_for_timeout(200)
-        check("radio: filters", await pz.evaluate("[...document.querySelectorAll('.mu-station-name')].map(e=>e.textContent)")==["Jazz24","Add a station"])
+        check("radio: filters", await pz.evaluate("[...document.querySelectorAll('.mu-station-name')].map(e=>e.textContent)")==["Jazz24"] and await pz.evaluate("!!document.querySelector('.mu-add-tile')"))
         await pz.click(".mu-pivot >> text=albums"); await pz.wait_for_timeout(250)
         check("music: no folder yet: a clear way to choose one", "Choose your music folder" in await pz.text_content(".mu-empty"))
         # reading a folder: Artist/Album/song in five formats, plus a cover.jpg for the ones without a picture
@@ -1128,11 +1129,33 @@ async def main():
         await pz.evaluate("(()=>{const b=[...document.querySelectorAll('.mu-station-main')];b.find(x=>x.textContent.includes('Drone Zone')).click();Music._cmd('play',{queue:[{id:'soma-groove',name:'Groove Salad',url:'https://ice2.somafm.com/groovesalad-128-mp3'}],index:0,kind:'radio'})})()")
         await pz.wait_for_timeout(900)
         check("radio: switching stations quickly: the interrupted one isn't reported, and nothing is logged as a warning", await pz.evaluate("Music._state().current.name==='Groove Salad'") and not [t for k,t in logs if 'AbortError' in t or (k in ('warning','error') and 'Metro Start music' in t)], logs)
-        await pz.fill(".mu-add input >> nth=0", "My Station"); await pz.fill(".mu-add input >> nth=1", "http://example.com/live")
-        await pz.click(".mu-add .mu-btn"); await pz.wait_for_timeout(200)
-        check("add a station: plain http is explained", "https://" in await pz.text_content("#toast") and not await pz.evaluate("(settings.radioStations||[]).length"))
-        await pz.fill(".mu-add input >> nth=1", "https://example.com/live.mp3"); await pz.click(".mu-add .mu-btn"); await pz.wait_for_timeout(500)
+        check("add a station: a tile the same size as the stations", await pz.evaluate("(()=>{const a=document.querySelector('.mu-add-tile').getBoundingClientRect(),b=document.querySelector('.mu-station:not(.on):not(.mu-add-tile)').getBoundingClientRect();return Math.abs(a.height-b.height)<2&&Math.abs(a.width-b.width)<2})()"))
+        await pz.click(".mu-add-tile"); await pz.wait_for_timeout(300)
+        check("add a station: the tile opens a panel, ready to paste", await pz.evaluate("!!document.querySelector('.mu-addpanel') && document.activeElement.dataset.field==='url'"))
+        await pz.fill("[data-field=url]", "http://example.com/live"); await pz.wait_for_timeout(200)
+        check("add a station: plain http is explained, and there's nothing to add", "https://" in await pz.text_content(".mu-ap-status .warn") and not await pz.query_selector(".mu-preview"))
+        await pz.fill("[data-field=url]", "https://example.com/list.pls"); await pz.wait_for_timeout(200)
+        check("add a station: a playlist file is explained", "playlist" in await pz.text_content(".mu-ap-status .warn"))
+        await pz.fill("[data-field=url]", "https://found.test.example/live"); await pz.wait_for_timeout(900)
+        check("add a station: a known stream is found, with its name filled in", "Found it: Found FM" in await pz.text_content(".mu-ap-status") and await pz.evaluate("document.querySelector('[data-field=name]').value")=="Found FM")
+        check("add a station: a preview card with its logo", await pz.evaluate("document.querySelector('.mu-preview .mu-pv-logo').getAttribute('src')")=="https://img.test.example/found.png" and "Found FM" in await pz.text_content(".mu-pv-name"))
+        check("add a station: typing keeps the cursor in the box", await pz.evaluate("document.activeElement.dataset.field==='url'"))
+        await pz.click(".mu-preview .mu-keep >> nth=0"); await pz.wait_for_timeout(600)
+        check("add a station: Listen plays it before you keep it", await pz.evaluate("Music._state().current.url==='https://found.test.example/live' && !(settings.radioStations||[]).length") and "Stop" in await pz.text_content(".mu-preview .mu-keep >> nth=0"))
+        await pz.fill("[data-field=url]", "https://example.com/live.mp3"); await pz.wait_for_timeout(900)
+        check("add a station: not in the list: name it yourself", "Not in the station list" in await pz.text_content(".mu-ap-status") and await pz.evaluate("document.querySelector('[data-field=name]').value")=="")
+        await pz.fill("[data-field=name]", "My Station"); await pz.wait_for_timeout(100)
+        check("add a station: the card follows the name you type", (await pz.text_content(".mu-pv-name")).strip()=="My Station")
+        await pz.press("[data-field=name]", "Enter"); await pz.wait_for_timeout(500)
         check("add a station: saved (and synced with your settings) and playing", await pz.evaluate("settings.radioStations.length===1 && settings.radioStations[0].name==='My Station' && Music._state().current.name==='My Station'"))
+        check("add a station: the panel closes and your stations show", await pz.evaluate("!document.querySelector('.mu-addpanel') && document.querySelector('.mu-filter.on').textContent==='my stations'"))
+        await pz.click(".mu-add-tile"); await pz.wait_for_timeout(200); await pz.fill("[data-field=url]", "https://stream.revma.ihrhls.com/zc177"); await pz.wait_for_timeout(900)
+        check("add a station: one you already have says so", await pz.evaluate("document.querySelector('.mu-preview [type=submit]').disabled") and "In my stations" in await pz.text_content(".mu-preview"))
+        await pz.press("[data-field=url]", "Escape"); await pz.wait_for_timeout(200)
+        check("add a station: Esc closes the panel", await pz.evaluate("!document.querySelector('.mu-addpanel') && Music.isOpen()"))
+        await pz.fill(".mu-find-input", "https://found.test.example/live"); await pz.press(".mu-find-input", "Enter"); await pz.wait_for_timeout(900)
+        check("pasting a stream address into the search box opens Add a station with it", await pz.evaluate("!!document.querySelector('.mu-addpanel') && document.querySelector('[data-field=url]').value==='https://found.test.example/live'") and "Found FM" in await pz.text_content(".mu-pv-name"))
+        await pz.click(".mu-ap-close"); await pz.wait_for_timeout(200)
         await pz.click(".mu-station-x"); await pz.wait_for_timeout(200)
         check("remove a station, with Undo", not await pz.evaluate("settings.radioStations.length") and "Removed My Station" in await pz.text_content("#toast"))
         await pz.click("#toast button >> text=Undo"); await pz.wait_for_timeout(200)
