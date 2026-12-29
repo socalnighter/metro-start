@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.24.1
+- Find any station: radio has a search box. Type a station's name, call letters, city or a style, and Metro Start looks it up in radio-browser.info, a free, open, community-kept list of stations. Results show each station's logo, place, style and quality; select one to listen and + to keep it in your stations. Only stations with a secure (https) stream that Chrome can play are shown. The first time, Chrome may ask for your OK to reach the list.
+- Station logos: stations, including the ones you added before, show their logo on their tile, the Music tile, the mini player and Now playing. Logos are looked up once and kept on this computer.
+- Stations you add get a Metro colour of their own instead of grey.
+- Three Los Angeles stations join the presets: 102.7 KIIS FM (pop), ALT 98.7 (alternative rock) and KFI AM 640 (news and talk), with new pop, rock and talk filters. Filters only show the styles you have stations for.
+- Esc in a station search goes back to your stations.
+
 ## 1.24.0
 - New: a music player, in the style of the Zune player. A large Music tile is added to Start once (delete it and it stays deleted; + → Music brings it back).
   - Your own music: choose the folder where you keep your songs. Metro Start reads each song's title, artist, album, album artist, track and disc number, genre, year, length and cover picture from the file itself (MP3 with ID3v2 or ID3v1, M4A/AAC/ALAC, FLAC, OGG Vorbis and Opus; WAV by its name), or uses a cover.jpg/folder.jpg in the album's folder. Songs without tags are named from their folders (Artist/Album/01 Title). The library is kept in this browser, so it opens instantly; "Look for new songs" reads only what changed. The files stay on your computer.

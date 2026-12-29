@@ -49,8 +49,32 @@ def feed_dates():
     now=time.time()
     return dict(d0=email.utils.formatdate(now-600), d1=email.utils.formatdate(now-7200), d2=email.utils.formatdate(now-90000))
 CHART=json.dumps({"chart":{"result":[{"meta":{"regularMarketPrice":100,"chartPreviousClose":99,"currency":"USD"}}]}})
+RB_CALLS=[]
+def rb_mock(u):
+    from urllib.parse import urlparse, parse_qs
+    q=parse_qs(urlparse(u).query); path=urlparse(u).path
+    RB_CALLS.append(u)
+    st=lambda name,url,fav='',**k: {"stationuuid":"u-"+name.lower().replace(' ','-'),"name":name,"url":url,"url_resolved":k.get('res',url),"favicon":fav,"tags":k.get('tags',''),"state":k.get('state',''),"countrycode":k.get('cc','US'),"codec":k.get('codec','AAC'),"bitrate":k.get('br',128),"hls":k.get('hls',0)}
+    if path.startswith('/json/url/'): return {"ok":True}
+    if path=='/json/stations/byurl':
+        if q.get('url',[''])[0]=='https://stream.revma.ihrhls.com/zc177': return [st('KFI','https://stream.revma.ihrhls.com/zc177','https://img.test.example/kfi.png',tags='news,talk',state='California')]
+        return []
+    name=q.get('name',[''])[0]; tag=q.get('tag',[''])[0]
+    if name=='102.7 KIIS FM': return [st('KIIS FM 102.7','https://stream.revma.ihrhls.com/zc185?listeningSessionID=x','https://img.test.example/kiis.png',tags='pop'),
+                                       st('Kiss Memphis','https://stream.revma.ihrhls.com/zc2133','https://img.test.example/other.png')]
+    if name=='failme': raise RuntimeError('down')
+    if name.lower()=='jazz' or tag=='jazz':
+        return [st('Smooth Jazz Test','https://jazz.test.example/live.aac','https://img.test.example/sj.png',tags='jazz,smooth jazz',state='Seattle'),
+                st('Old Jazz HTTP','http://plain.test.example/jazz',tags='jazz'),
+                st('Jazz HLS','https://hls.test.example/jazz.m3u8',tags='jazz',hls=1),
+                st('Smooth Jazz Test','https://jazz.test.example/live.aac','https://img.test.example/sj.png',tags='jazz'),
+                st('Night Jazz','https://night.test.example/stream',tags='jazz',state='Paris',cc='FR',codec='MP3')]
+    return []
 async def route(r):
     u=r.request.url
+    if 'radio-browser.info' in u:
+        try: return await r.fulfill(body=json.dumps(rb_mock(u)),content_type='application/json',headers=CORS)
+        except RuntimeError: return await r.fulfill(status=503,body='down',headers=CORS)
     if 'bigdatacloud' in u: return await r.fulfill(body=json.dumps({"latitude":33.1,"longitude":-117.3,"city":"Carlsbad"}),content_type='application/json',headers=CORS)
     if 'open-meteo' in u: return await r.fulfill(body=WX,content_type='application/json',headers=CORS)
     if 'news.google.com' in u: return await r.fulfill(body=RSS,content_type='application/rss+xml',headers=CORS)
@@ -991,7 +1015,14 @@ async def main():
         await pz.click(".tile.music-tile", position={"x":40,"y":40}); await pz.wait_for_timeout(400)
         check("music: with no folder it opens on radio", await pz.evaluate("Music.isOpen() && Music._view().pivot==='radio'"))
         st=await pz.evaluate("[...document.querySelectorAll('.mu-station-name')].map(e=>e.textContent)")
-        check("radio: nine stations to start with, and Add a station", len(st)==10 and st[0]=="Radio Paradise" and st[-1]=="Add a station", st)
+        check("radio: twelve stations to start with, the Los Angeles ones included, and Add a station", len(st)==13 and st[0]=="Radio Paradise" and st[-1]=="Add a station" and {"102.7 KIIS FM","ALT 98.7","KFI AM 640"}<=set(st), st)
+        check("radio: filters for the styles there are stations for", await pz.evaluate("[...document.querySelectorAll('.mu-filter')].map(e=>e.textContent)")==["all","pop","rock","chill","eclectic","jazz","classical","talk"])
+        await pz.wait_for_timeout(600)
+        logos=await pz.evaluate("Object.fromEntries([...document.querySelectorAll('.mu-station')].filter(e=>e.querySelector('.mu-station-logo')).map(e=>[e.querySelector('.mu-station-name').textContent,e.querySelector('.mu-station-logo').getAttribute('src')]))")
+        check("radio: logos found by the stream address, or by name when the address matches", logos=={"KFI AM 640":"https://img.test.example/kfi.png","102.7 KIIS FM":"https://img.test.example/kiis.png"}, logos)
+        check("radio: logos are kept, and a station not in the list isn't looked up again", await pz.evaluate("Music._info()['https://stream.radioparadise.com/aac-320'].none===true && !!Music._info()['https://stream.revma.ihrhls.com/zc185'].logo"))
+        n_rb=len(RB_CALLS); await pz.click(".mu-filter >> text=talk"); await pz.wait_for_timeout(300); await pz.click(".mu-filter >> text=all"); await pz.wait_for_timeout(300)
+        check("radio: no new lookups on repaint", len(RB_CALLS)==n_rb, RB_CALLS[n_rb:])
         check("radio: every preset is https", await pz.evaluate("Music.STATIONS.every(s=>s.url.startsWith('https://'))"))
         await pz.click(".mu-filter >> text=jazz"); await pz.wait_for_timeout(200)
         check("radio: filters", await pz.evaluate("[...document.querySelectorAll('.mu-station-name')].map(e=>e.textContent)")==["Jazz24","Add a station"])
@@ -1102,6 +1133,28 @@ async def main():
         check("remove a station, with Undo", not await pz.evaluate("settings.radioStations.length") and "Removed My Station" in await pz.text_content("#toast"))
         await pz.click("#toast button >> text=Undo"); await pz.wait_for_timeout(200)
         check("undo brings it back", await pz.evaluate("settings.radioStations.length")==1)
+        col=await pz.evaluate("settings.radioStations[0].color")
+        check("a station you add gets a colour of its own, not grey", col and col.lower()!="#455a64" and await pz.evaluate("getComputedStyle([...document.querySelectorAll('.mu-station')].find(e=>e.textContent.includes('My Station'))).backgroundColor")!="rgb(69, 90, 100)", col)
+        await pz.fill(".mu-find-input", "jazz"); await pz.press(".mu-find-input", "Enter"); await pz.wait_for_timeout(500)
+        found=await pz.evaluate("[...document.querySelectorAll('.mu-stations.found .mu-station-name')].map(e=>e.textContent)")
+        check("find a station: results, without plain-http, HLS or duplicate streams", found==["Smooth Jazz Test","Night Jazz"], found)
+        check("find a station: place, style and quality shown", "Seattle, US · jazz, smooth jazz · AAC 128 kbps" in await pz.text_content(".mu-stations.found .mu-station"))
+        check("find a station: the search box keeps what you typed", await pz.evaluate("document.querySelector('.mu-find-input').value")=="jazz")
+        await pz.click(".mu-stations.found .mu-station-main >> nth=0"); await pz.wait_for_timeout(600)
+        cur=await pz.evaluate("(c=>[c.name,c.url,c.logo])(Music._state().current)")
+        check("find a station: select to listen, with its logo", cur==["Smooth Jazz Test","https://jazz.test.example/live.aac","https://img.test.example/sj.png"], cur)
+        check("find a station: plays are counted for the list's ranking", any('/json/url/u-smooth-jazz-test' in c for c in RB_CALLS))
+        check("the station logo shows in the playing bar", await pz.evaluate("!!document.querySelector('.mu-bar .mb-art.has-logo img')"))
+        await pz.click(".mu-stations.found .mu-station-add >> nth=0"); await pz.wait_for_timeout(300)
+        check("find a station: + keeps it in your stations, logo and all", await pz.evaluate("settings.radioStations.length===2 && settings.radioStations[1].name==='Smooth Jazz Test' && settings.radioStations[1].logo==='https://img.test.example/sj.png'") and "Added Smooth Jazz Test" in await pz.text_content("#toast"))
+        check("find a station: added ones are marked", await pz.evaluate("document.querySelector('.mu-station-add').disabled && document.querySelector('.mu-station-add').classList.contains('done')"))
+        await pz.press(".mu-find-input", "Escape"); await pz.wait_for_timeout(300)
+        check("Esc in a search goes back to your stations", await pz.evaluate("Music.isOpen() && !document.querySelector('.mu-stations.found') && !!document.querySelector('.mu-filters')"))
+        await pz.fill(".mu-find-input", "failme"); await pz.press(".mu-find-input", "Enter"); await pz.wait_for_timeout(600)
+        check("find a station: when the list can't be reached it says so", "Couldn’t reach the station list" in await pz.text_content(".mu-found"))
+        await pz.click(".mu-find-clear"); await pz.wait_for_timeout(200)
+        await pz.click(".mu-filter >> text=my stations"); await pz.wait_for_timeout(200)
+        await pz.click(".mu-station-main:has-text('My Station')"); await pz.wait_for_timeout(500)
         await pz.keyboard.press("Escape"); await pz.wait_for_timeout(300)
         check("radio on the tile", "My Station" in await pz.text_content(".tile.music-tile"))
         # picking up where it left off (the player saved its queue; a new Start shows it before anything plays)
@@ -1343,8 +1396,10 @@ async def main():
         await p24.click("#wn-list .wn-item >> nth=0 >> .link-btn"); await p24.wait_for_timeout(700)
         check("what's new 1.23: Show me opens the terminal with help", await p24.evaluate("!document.querySelector('#term').hidden && document.querySelector('#term-out').textContent.includes('ls [-l]')"))
         p25, e25 = await news_page("1.23.1", True, "1.24.0")
+        p26, e26 = await news_page("1.24.0", True, "1.24.1")
+        check("what's new 1.24.1: station search and logos", await p26.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Find any station","Logos and colours for your stations"])
         check("what's new 1.24: the music player", await p25.evaluate("[...document.querySelectorAll('#wn-list .wn-item strong')].map(e=>e.textContent)")==["Your music, Zune style","Keeps playing when you leave Start","Internet radio"])
-        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22 or e23 or e24 or e25), str(errsw+errsu+errsk+e21+e22+e23+e24+e25))
+        check("no page errors (welcome)", not (errsw or errsu or errsk or e21 or e22 or e23 or e24 or e25 or e26), str(errsw+errsu+errsk+e21+e22+e23+e24+e25+e26))
 
         await b.close()
     print(f"\n{sum(ok for _,ok in results)}/{len(results)} passed")

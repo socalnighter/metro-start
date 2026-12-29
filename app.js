@@ -3660,6 +3660,10 @@ const ICONS = {
   note: '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 12h8M8 16h5"/>',
 };
 const NEWS = [
+  { v: '1.24.1', items: [
+    { icon: 'radio', color: '#0063b1', title: 'Find any station', text: 'Type a station’s name, its city or a style in radio and Metro Start finds it in a free, open list of stations, with its logo. Select one to listen and + to keep it.', show: () => Music.openPlayer('radio') },
+    { icon: 'radio', color: '#d80073', title: 'Logos and colours for your stations', text: 'Stations show their logos, and ones you add get a colour of their own instead of grey. Three Los Angeles stations join the list: pop, alternative rock and talk.', show: () => Music.openPlayer('radio') },
+  ] },
   { v: '1.24.0', items: [
     { icon: 'music', color: '#e3008c', title: 'Your music, Zune style', text: 'Choose the folder where you keep your songs and Metro Start shows your artists, albums and songs with their covers. The big Music tile shows what’s playing.', show: () => Music.openPlayer() },
     { icon: 'note', color: '#1d1d1d', title: 'Keeps playing when you leave Start', text: 'Open a site or close the tab and the music goes on. Every new tab shows it in the bottom bar, and you can set keys for play, pause and skip at chrome://extensions/shortcuts.' },

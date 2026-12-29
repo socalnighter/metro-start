@@ -24,6 +24,7 @@ Metro Start talks directly to these services, and only for the features you use:
 | Site icons | Google's favicon service | The website addresses of your tiles |
 | Bookmark import (sharp icons) | The websites you import | A normal page request to each site, without your cookies |
 | Radio | The station you play | A request for its audio stream, straight to that broadcaster |
+| Radio station search and logos | radio-browser.info, an open list of stations | What you type in the station search, and the addresses and names of your stations to find their logos. Logos load from each station's own site |
 
 Like any web request, these services can see your IP address. No request includes your name, email, browsing history or bookmarks.
 

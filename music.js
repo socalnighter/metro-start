@@ -28,7 +28,14 @@ const Music = (() => {
     { id: 'jazz24', name: 'Jazz24', kind: 'Seattle · jazz', tag: 'jazz', color: '#6a1b9a', url: 'https://live.amperwave.net/direct/ppm-jazz24aac256-ibc1' },
     { id: 'kusc', name: 'Classical California', kind: 'KUSC Los Angeles · classical', tag: 'classical', color: '#1565c0', url: 'https://playerservices.streamtheworld.com/api/livestream-redirect/KUSCAAC96.aac' },
     { id: 'wqxr', name: 'WQXR', kind: 'New York · classical', tag: 'classical', color: '#2e7d32', url: 'https://stream.wqxr.org/wqxr' },
+    { id: 'kiis', name: '102.7 KIIS FM', kind: 'Los Angeles · pop, hits', tag: 'pop', color: '#d80073', url: 'https://stream.revma.ihrhls.com/zc185' },
+    { id: 'alt987', name: 'ALT 98.7', kind: 'Los Angeles · alternative rock', tag: 'rock', color: '#c43f00', url: 'https://stream.revma.ihrhls.com/zc201' },
+    { id: 'kfi', name: 'KFI AM 640', kind: 'Los Angeles · news, talk', tag: 'talk', color: '#a20025', url: 'https://stream.revma.ihrhls.com/zc177' },
   ];
+  const FILTERS = ['all', 'pop', 'rock', 'chill', 'eclectic', 'jazz', 'classical', 'talk', 'mine'];
+  // stations you add get a Metro colour of their own instead of grey
+  const PALETTE = ['#0063b1', '#008a00', '#e51400', '#6a00ff', '#00897b', '#c43f00', '#8e24aa', '#0050ef', '#a20025', '#825a2c', '#d80073', '#5b6b4e'];
+  const colorFor = name => { let h = 0; for (const c of String(name)) h = (h * 31 + c.codePointAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
   const myStations = () => (Array.isArray(settings.radioStations) ? settings.radioStations : []);
   let radioFilter = 'all';
 
@@ -245,7 +252,105 @@ const Music = (() => {
     cmd('play', { queue: list.map(ref), index, kind: 'library', ...(shuffle != null ? { shuffle } : {}) });
   }
   const shuffleAll = () => playList(lib.tracks, -1, true);
-  function playStation(s) { cmd('play', { queue: [{ id: s.id, name: s.name, kind: s.kind || T('Radio'), url: s.url, color: s.color }], index: 0, kind: 'radio' }); }
+  function playStation(s) {
+    const logo = s.logo || logoOf(s.url);
+    cmd('play', { queue: [{ id: s.id, name: s.name, kind: s.kind || T('Radio'), url: s.url, color: s.color || colorFor(s.name), logo }], index: 0, kind: 'radio' });
+    if (s.uuid) rb('/json/url/' + encodeURIComponent(s.uuid)).catch(() => {}); // the directory counts plays to rank stations
+  }
+
+  // ---------- the station directory: radio-browser.info, a free, open, community-kept list of stations
+  const RB_HOSTS = ['https://api.radio-browser.info', 'https://de1.api.radio-browser.info', 'https://nl1.api.radio-browser.info', 'https://at1.api.radio-browser.info', 'https://fi1.api.radio-browser.info'];
+  const RB_ORIGINS = ['https://*.radio-browser.info/*'];
+  let rbHost = null;
+  async function rb(path) {
+    const hosts = rbHost ? [rbHost, ...RB_HOSTS.filter(x => x !== rbHost)] : RB_HOSTS;
+    let last = null;
+    for (const host of hosts) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 8000);
+      try {
+        const r = await fetch(host + path, { signal: ctl.signal, credentials: 'omit' });
+        if (!r.ok) throw new Error('http ' + r.status);
+        const j = await r.json();
+        rbHost = host;
+        return j;
+      } catch (e) { last = e; } finally { clearTimeout(timer); }
+    }
+    // every server refused: maybe Chrome needs the OK to reach the list
+    if (typeof chrome !== 'undefined' && chrome.permissions && chrome.permissions.contains) {
+      const ok = await chrome.permissions.contains({ origins: RB_ORIGINS }).catch(() => true);
+      if (!ok) { const e = new Error('needs-permission'); e.needsPermission = true; throw e; }
+    }
+    throw last || new Error('offline');
+  }
+  const https = u => (/^https:\/\/[^\s]+$/i.test(u || '') ? u : '');
+  const urlKey = u => { try { const x = new URL(u); return (x.hostname + x.pathname).toLowerCase().replace(/\/+$/, ''); } catch { return ''; } };
+  const tidy = t => String(t || '').replace(/\s+/g, ' ').trim();
+  function fromDirectory(r) {
+    if (!r || r.hls === 1) return null;
+    const url = https(tidy(r.url)) || https(tidy(r.url_resolved));
+    if (!url || /\.m3u8(\?|$)/i.test(url)) return null;
+    const place = [tidy(r.state), tidy(r.countrycode)].filter(Boolean).join(', ');
+    const tags = String(r.tags || '').split(',').map(tidy).filter(Boolean).slice(0, 2).join(', ');
+    const name = tidy(r.name).slice(0, 60) || prettyName(url);
+    return { name, url, logo: https(tidy(r.favicon)), kind: [place, tags].filter(Boolean).join(' · ') || hostOf(url), uuid: r.stationuuid || '', tag: guessTag(r.tags), quality: [tidy(r.codec), r.bitrate ? r.bitrate + ' kbps' : ''].filter(Boolean).join(' ') };
+  }
+  function guessTag(tags) {
+    const t = String(tags || '').toLowerCase();
+    if (/talk|news/.test(t)) return 'talk';
+    if (/classical/.test(t)) return 'classical';
+    if (/jazz/.test(t)) return 'jazz';
+    if (/rock|alternative|indie|metal|punk/.test(t)) return 'rock';
+    if (/ambient|chill|lounge|downtempo|easy/.test(t)) return 'chill';
+    if (/pop|top 40|hits|dance/.test(t)) return 'pop';
+    return '';
+  }
+  // logos (and nicer descriptions) for stations, looked up once and kept on this computer
+  const INFO_KEY = 'metro:radioInfo';
+  let infoMemo = null;
+  function infoCache() { if (!infoMemo) { try { infoMemo = JSON.parse(localStorage.getItem(INFO_KEY)) || {}; } catch { infoMemo = {}; } } return infoMemo; }
+  function saveInfo(url, v) { infoCache()[url] = { ...v, t: Date.now() }; try { localStorage.setItem(INFO_KEY, JSON.stringify(infoMemo)); } catch {} }
+  const logoOf = url => (infoCache()[url] && infoCache()[url].logo) || '';
+  async function lookUp(s) {
+    const key = urlKey(s.url);
+    const same = r => [r.url, r.url_resolved].some(u => { const k = urlKey(tidy(u)); return k && (k === key || k.startsWith(key + '/')); });
+    let hit = (await rb('/json/stations/byurl?url=' + encodeURIComponent(s.url))).find(r => https(tidy(r.favicon))) || null;
+    if (!hit && s.name) { // the directory may list it under another address for the same stream
+      const words = tidy(s.name).split(' ');
+      const tries = [...new Set([tidy(s.name), words.slice(0, 2).join(' '), words.find(w => /[a-z]{3,}/i.test(w)) || ''])].filter(q => q.length >= 2);
+      for (const q of tries) {
+        const rows = await rb('/json/stations/search?limit=60&hidebroken=true&order=clickcount&reverse=true&name=' + encodeURIComponent(q));
+        hit = rows.find(r => same(r) && https(tidy(r.favicon))) || null;
+        if (hit) break;
+      }
+    }
+    const d = hit && fromDirectory({ ...hit, url: s.url });
+    saveInfo(s.url, d ? { logo: d.logo, kind: d.kind } : { none: true });
+    return !!d;
+  }
+  let lookingUp = false;
+  let lookupPausedUntil = 0; // after the list couldn't be reached, wait before trying again
+  async function fillLogos(stations) {
+    if (lookingUp || Date.now() < lookupPausedUntil) return;
+    const week = 7 * 864e5;
+    const todo = stations.filter(s => !s.logo && (!infoCache()[s.url] || (infoCache()[s.url].none && Date.now() - infoCache()[s.url].t > week)));
+    if (!todo.length) return;
+    lookingUp = true;
+    try {
+      for (const s of todo) {
+        try { if (await lookUp(s)) { lastLibKey = ''; paint(); } } catch { lookupPausedUntil = Date.now() + 10 * 60e3; break; }
+      }
+    } finally { lookingUp = false; }
+  }
+  // a station's picture: its logo when there is one, else the radio sign on its colour
+  function stationArt(cur, cls) {
+    const box = h('div', { class: cls + ' mt-radio', style: { background: cur.color || ACCENT } });
+    const logo = https(cur.logo);
+    if (!logo) { box.innerHTML = I.radio; return box; }
+    box.classList.add('has-logo');
+    box.append(h('img', { src: logo, alt: '', referrerpolicy: 'no-referrer', onerror: () => { box.classList.remove('has-logo'); box.innerHTML = I.radio; } }));
+    return box;
+  }
   function toggle() {
     if (!state || !state.current) { if (lib.tracks.length) shuffleAll(); else openPlayer(); return; }
     if (state.kind === 'library' && needAccess) { allowAccess().then(ok => { if (ok) cmd('toggle'); }); return; }
@@ -293,7 +398,7 @@ const Music = (() => {
     const cur = state && state.current;
     const kids = [];
     if (cur) {
-      if (isLive()) kids.push(h('div', { class: 'mt-art mt-radio', style: { background: cur.color || ACCENT }, html: I.radio }));
+      if (isLive()) kids.push(stationArt(cur, 'mt-art'));
       else kids.push(cover(cur.art, cur.album, 0, 'mt-art'));
       kids.push(h('div', { class: 'mt-shade' }));
       kids.push(h('div', { class: 'mt-text' },
@@ -338,7 +443,7 @@ const Music = (() => {
     const dur = state.duration || 0;
     box.replaceChildren(
       h('button', { type: 'button', class: 'mm-open', onclick: () => openPlayer('now'), 'aria-label': T('Open now playing') },
-        isLive() ? h('div', { class: 'mm-art mt-radio', style: { background: cur.color || ACCENT }, html: I.radio }) : cover(cur.art, cur.album, 46, 'mm-art'),
+        isLive() ? stationArt(cur, 'mm-art') : cover(cur.art, cur.album, 46, 'mm-art'),
         h('span', { class: 'mm-text' }, h('span', { class: 'mm-title' }, nowTitle()), h('span', { class: 'mm-artist' }, nowArtist()),
           isLive() ? h('span', { class: 'mm-live' }, T('LIVE')) : h('span', { class: 'mm-bar' }, h('span', { style: { width: dur ? `${Math.min(100, (state.position / dur) * 100)}%` : '0' } })))),
       h('span', { class: 'mm-buttons' },
@@ -364,6 +469,7 @@ const Music = (() => {
     if (view.now) { view.now = false; paint(); return; }
     if (view.album && view.albumFromArtist) { view.album = null; view.albumFromArtist = false; paint(); return; }
     if (view.album || view.artist) { view.album = null; view.artist = null; paint(); return; }
+    if (view.pivot === 'radio' && radioSearch.q) { clearSearch(); return; }
     closePlayer();
   }
   let paintQueued = false;
@@ -388,7 +494,7 @@ const Music = (() => {
     ui.now.hidden = true;
     ui.lib.hidden = false;
     // the library itself only redraws when what it shows changes (not on every second of playback)
-    const key = [view.pivot, view.album && view.album.key, view.artist && view.artist.key, lib.tracks.length, !!scanning, needAccess, hasFolder, radioFilter, myStations().length, state && state.current && (state.current.id), state && state.playing].join('|');
+    const key = [view.pivot, view.album && view.album.key, view.artist && view.artist.key, lib.tracks.length, !!scanning, needAccess, hasFolder, radioFilter, myStations().length, radioSearch.q, radioSearch.busy, radioSearch.error, radioSearch.rows && radioSearch.rows.length, state && state.current && (state.current.id), state && state.playing].join('|');
     paintBar();
     if (key === lastLibKey && !scanning) return;
     lastLibKey = key;
@@ -503,25 +609,123 @@ const Music = (() => {
     }, 120);
   }
   function radioView() {
-    const all = [...STATIONS.map(s => ({ ...s, preset: true })), ...myStations().map(s => ({ ...s, tag: 'mine', color: s.color || '#455a64' }))];
+    const info = u => infoCache()[u] || {};
+    const all = [...STATIONS.map(s => ({ ...s, preset: true, logo: info(s.url).logo || '' })),
+      ...myStations().map(s => ({ ...s, tag: 'mine', color: s.color || colorFor(s.name), logo: s.logo || info(s.url).logo || '', kind: (s.kind && s.kind !== hostOf(s.url) ? s.kind : info(s.url).kind) || s.kind }))];
+    fillLogos(all);
     const shown = radioFilter === 'all' ? all : all.filter(s => s.tag === radioFilter);
-    const playingId = isLive() && state.current && state.current.id;
-    const filters = h('div', { class: 'mu-filters' }, ...['all', 'chill', 'eclectic', 'jazz', 'classical', 'mine'].map(f =>
+    const filters = h('div', { class: 'mu-filters' }, ...FILTERS.filter(f => f === 'all' || all.some(s => s.tag === f)).map(f =>
       h('button', { type: 'button', class: 'mu-filter' + (radioFilter === f ? ' on' : ''), 'aria-pressed': String(radioFilter === f), onclick: () => { radioFilter = f; paint(); } }, T(f === 'mine' ? 'my stations' : f))));
+    if (radioSearch.q) return h('div', {}, searchForm(), searchResults());
     const grid = h('div', { class: 'mu-stations' });
     for (const s of shown) {
-      const on = s.id === playingId;
-      grid.append(h('div', { class: 'mu-station' + (on ? ' on' : ''), style: { background: s.color } },
+      const on = s.id === (isLive() && state.current && state.current.id);
+      grid.append(h('div', { class: 'mu-station' + (on ? ' on' : '') + (s.logo ? ' has-logo' : ''), style: { background: s.color } },
         h('button', { type: 'button', class: 'mu-station-main', onclick: () => (on && state.playing ? cmd('toggle') : playStation(s)), 'aria-label': on && state.playing ? T('Stop {x}', { x: s.name }) : T('Play {x}', { x: s.name }) },
-          on ? h('span', { class: 'mu-live' }, h('i'), state.playing ? (state.buffering ? T('TUNING IN…') : T('LIVE · PLAYING')) : T('PAUSED')) : h('span', { class: 'mu-station-icon', html: I.radio }),
+          on ? h('span', { class: 'mu-live' }, h('i'), state.playing ? (state.buffering ? T('TUNING IN…') : T('LIVE · PLAYING')) : T('PAUSED')) : stationIcon(s),
           h('span', { class: 'mu-station-name' }, s.name),
           h('span', { class: 'mu-station-kind' }, s.kind || hostOf(s.url))),
+        on && s.logo ? h('img', { class: 'mu-station-logo on', src: s.logo, alt: '', referrerpolicy: 'no-referrer', onerror: e => e.currentTarget.remove() }) : '',
         on && state.error ? h('span', { class: 'mu-station-err' }, T('This station isn’t playing right now.')) : '',
         s.preset ? '' : h('button', { type: 'button', class: 'mu-station-x', 'aria-label': T('Remove {x}', { x: s.name }), title: T('Remove'), html: I.x,
           onclick: () => { const before = myStations(); updateSetting(st => { st.radioStations = before.filter(x => x.id !== s.id); }); lastLibKey = ''; paint(); toast(T('Removed {x}', { x: s.name }), { label: T('Undo'), run: () => { updateSetting(st => { st.radioStations = before; }); lastLibKey = ''; paint(); } }); } })));
     }
     grid.append(addStationCard());
-    return h('div', {}, filters, grid, h('p', { class: 'mu-small mu-radio-note' }, T('Stations play straight from each broadcaster. Support the ones you enjoy.')));
+    return h('div', {}, searchForm(), filters, grid, h('p', { class: 'mu-small mu-radio-note' }, T('Stations play straight from each broadcaster. Support the ones you enjoy.')));
+  }
+  function stationIcon(s) {
+    if (!s.logo) return h('span', { class: 'mu-station-icon', html: I.radio });
+    return h('img', { class: 'mu-station-logo', src: s.logo, alt: '', referrerpolicy: 'no-referrer', onerror: e => e.currentTarget.replaceWith(h('span', { class: 'mu-station-icon', html: I.radio })) });
+  }
+
+  // find a station by name, city or style
+  const radioSearch = { q: '', busy: false, rows: null, error: '' };
+  function searchForm() {
+    const wasFocused = document.activeElement && document.activeElement.classList && document.activeElement.classList.contains('mu-find-input');
+    const input = h('input', { class: 'mu-find-input', type: 'search', value: radioSearch.draft != null ? radioSearch.draft : radioSearch.q, oninput: e => { radioSearch.draft = e.currentTarget.value; }, placeholder: T('Find a station: name, city or style'), 'aria-label': T('Find a station'), maxlength: '80' });
+    const form = h('form', { class: 'mu-find', role: 'search' },
+      h('span', { class: 'mu-find-icon', html: I.search || '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>' }),
+      input,
+      radioSearch.q ? h('button', { type: 'button', class: 'mu-find-clear', 'aria-label': T('Back to your stations'), title: T('Back to your stations'), html: I.x, onclick: () => clearSearch() }) : '',
+      h('button', { type: 'submit', class: 'mu-btn small' }, T('Find')));
+    form.addEventListener('keydown', e => { if (e.key === 'Escape' && radioSearch.q) { e.preventDefault(); e.stopPropagation(); clearSearch(); return; } e.stopPropagation(); });
+    form.addEventListener('submit', e => { e.preventDefault(); findStations(input.value); });
+    if (radioSearch.focus || wasFocused) { radioSearch.focus = false; requestAnimationFrame(() => { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }); }
+    return form;
+  }
+  function clearSearch() { Object.assign(radioSearch, { q: '', draft: null, rows: null, error: '', busy: false }); lastLibKey = ''; paint(); }
+  let searchSeq = 0;
+  async function findStations(q) {
+    q = tidy(q).slice(0, 80);
+    if (!q) { clearSearch(); return; }
+    const seq = ++searchSeq;
+    Object.assign(radioSearch, { q, draft: null, busy: true, rows: null, error: '', focus: true });
+    lastLibKey = ''; paint();
+    try {
+      const enc = encodeURIComponent(q);
+      const base = '/json/stations/search?limit=60&hidebroken=true&order=clickcount&reverse=true';
+      let rows = await rb(base + '&name=' + enc);
+      if (rows.length < 12) rows = rows.concat(await rb(base + '&tag=' + enc.toLowerCase()).catch(() => []));
+      if (rows.length < 12) rows = rows.concat(await rb(base + '&state=' + enc).catch(() => []));
+      const seen = new Set();
+      const list = [];
+      for (const r of rows) {
+        const s = fromDirectory(r);
+        if (!s) continue;
+        const k = urlKey(s.url) + '|' + s.name.toLowerCase();
+        if (seen.has(urlKey(s.url)) || seen.has(k)) continue;
+        seen.add(urlKey(s.url)); seen.add(k);
+        list.push({ ...s, id: 'rb-' + (s.uuid || uid()), color: colorFor(s.name) });
+        if (list.length >= 40) break;
+      }
+      lookupPausedUntil = 0;
+      if (seq !== searchSeq) return;
+      Object.assign(radioSearch, { busy: false, rows: list });
+    } catch (e) {
+      if (seq !== searchSeq) return;
+      Object.assign(radioSearch, { busy: false, rows: null, error: e.needsPermission ? 'permission' : 'offline' });
+    }
+    lastLibKey = ''; paint();
+  }
+  function searchResults() {
+    const wrap = h('div', { class: 'mu-found' });
+    if (radioSearch.busy) { wrap.append(h('p', { class: 'mu-small' }, T('Looking for “{x}”…', { x: radioSearch.q }))); return wrap; }
+    if (radioSearch.error === 'permission') {
+      wrap.append(h('p', { class: 'mu-small' }, T('To search the station list, Chrome needs your OK for Metro Start to reach radio-browser.info, a free, open list of stations.')),
+        h('button', { type: 'button', class: 'mu-btn small', onclick: () => chrome.permissions.request({ origins: RB_ORIGINS }).then(ok => { if (ok) findStations(radioSearch.q); }, () => {}) }, T('Allow')));
+      return wrap;
+    }
+    if (radioSearch.error) {
+      wrap.append(h('p', { class: 'mu-small' }, T('Couldn’t reach the station list. Check your connection and try again.')),
+        h('button', { type: 'button', class: 'mu-btn small', onclick: () => findStations(radioSearch.q) }, T('Try again')));
+      return wrap;
+    }
+    const rows = radioSearch.rows || [];
+    if (!rows.length) { wrap.append(h('p', { class: 'mu-small' }, T('No stations found for “{x}”. Try its call letters, its city or a style like jazz.', { x: radioSearch.q }))); return wrap; }
+    const mine = new Set(myStations().map(s => urlKey(s.url)));
+    const playingUrl = isLive() && state.current && urlKey(state.current.url);
+    const grid = h('div', { class: 'mu-stations found' });
+    for (const s of rows) {
+      const on = playingUrl && playingUrl === urlKey(s.url);
+      const added = mine.has(urlKey(s.url));
+      grid.append(h('div', { class: 'mu-station' + (on ? ' on' : '') + (s.logo ? ' has-logo' : ''), style: { background: s.color } },
+        h('button', { type: 'button', class: 'mu-station-main', onclick: () => (on && state.playing ? cmd('toggle') : playStation(s)), 'aria-label': on && state.playing ? T('Stop {x}', { x: s.name }) : T('Play {x}', { x: s.name }) },
+          on ? h('span', { class: 'mu-live' }, h('i'), state.playing ? (state.buffering ? T('TUNING IN…') : T('LIVE · PLAYING')) : T('PAUSED')) : stationIcon(s),
+          h('span', { class: 'mu-station-name' }, s.name),
+          h('span', { class: 'mu-station-kind' }, [s.kind, s.quality].filter(Boolean).join(' · '))),
+        on && s.logo ? h('img', { class: 'mu-station-logo on', src: s.logo, alt: '', referrerpolicy: 'no-referrer', onerror: e => e.currentTarget.remove() }) : '',
+        h('button', { type: 'button', class: 'mu-station-add' + (added ? ' done' : ''), disabled: added, 'aria-label': added ? T('{x} is in your stations', { x: s.name }) : T('Add {x} to your stations', { x: s.name }), title: added ? T('In your stations') : T('Add to my stations'),
+          html: added ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>' : I.plus,
+          onclick: () => { saveStation(s); toast(T('Added {x} to your stations', { x: s.name })); lastLibKey = ''; paint(); } })));
+    }
+    wrap.append(h('p', { class: 'mu-small' }, T('{n} stations from radio-browser.info. Select one to listen; + keeps it in your stations.', { n: rows.length })), grid);
+    return wrap;
+  }
+  function saveStation(s) {
+    const st = { id: 'my-' + uid(), name: s.name, url: s.url, kind: s.kind, logo: s.logo || '', color: s.color || colorFor(s.name) };
+    if (s.logo) saveInfo(s.url, { logo: s.logo, kind: s.kind });
+    updateSetting(x => { x.radioStations = [...myStations().filter(y => urlKey(y.url) !== urlKey(s.url)), st].slice(-50); });
+    return st;
   }
   function addStationCard() {
     const card = h('form', { class: 'mu-station mu-add' });
@@ -534,7 +738,8 @@ const Music = (() => {
       e.preventDefault();
       const u = url.value.trim();
       if (!/^https:\/\/[^\s]+$/i.test(u)) { toast(T(/^http:/i.test(u) ? 'Use the station’s https:// address: Chrome won’t play plain http:// here.' : 'Paste the station’s stream address, starting with https://')); url.focus(); return; }
-      const s = { id: 'my-' + uid(), name: name.value.trim().slice(0, 60) || prettyName(u), url: u, kind: hostOf(u) };
+      const nm = name.value.trim().slice(0, 60) || prettyName(u);
+      const s = { id: 'my-' + uid(), name: nm, url: u, kind: hostOf(u), color: colorFor(nm) };
       updateSetting(st => { st.radioStations = [...myStations(), s].slice(-50); });
       radioFilter = 'mine';
       lastLibKey = '';
@@ -552,7 +757,7 @@ const Music = (() => {
     const dur = state.duration || 0;
     ui.bar.replaceChildren(
       h('button', { type: 'button', class: 'mb-open', onclick: () => { view.now = true; paint(); }, 'aria-label': T('Open now playing') },
-        isLive() ? h('div', { class: 'mb-art mt-radio', style: { background: cur.color || ACCENT }, html: I.radio }) : cover(cur.art, cur.album, 44, 'mb-art'),
+        isLive() ? stationArt(cur, 'mb-art') : cover(cur.art, cur.album, 44, 'mb-art'),
         h('span', { class: 'mb-text' }, h('span', { class: 'mb-title' }, nowTitle()), h('span', { class: 'mb-artist' }, nowArtist())),
         h('span', { class: 'mb-time' }, isLive() ? T('LIVE') : `${fmt(state.position)} / ${fmt(dur)}`, ' · ', T('now playing ›'))),
       h('span', { class: 'mb-buttons' },
@@ -580,7 +785,7 @@ const Music = (() => {
           h('button', { type: 'button', class: 'mu-back', onclick: back, html: I.back + `<span>${escapeText(T('music'))}</span>` }),
           h('span', { class: 'mn-kicker' }, T(isLive() ? 'radio' : 'now playing'))),
         h('div', { class: 'mn-main' },
-          isLive() ? h('div', { class: 'mn-art mt-radio', style: { background: cur.color || ACCENT }, html: I.radio }) : cover(cur.art, cur.album, 0, 'mn-art'),
+          isLive() ? stationArt(cur, 'mn-art') : cover(cur.art, cur.album, 0, 'mn-art'),
           h('div', { class: 'mn-info' },
             h('h2', { class: 'mn-title' }, nowTitle()),
             h('div', { class: 'mn-sub' }, isLive() ? (cur.kind || '') : [cur.artist, cur.album].filter(Boolean).join(' · ')),
@@ -635,5 +840,5 @@ const Music = (() => {
   }
   const isOpen = () => !!ui && !ui.overlay.hidden;
 
-  return { init, tileEl, onTileClick, tileMenuItems, openPlayer, closePlayer, back, isOpen, toggle, chooseFolder, STATIONS, _lib: () => lib, _state: () => state, _view: () => view, _addTracksForTest: addTracksForTest, _scan: scan, _cmd: cmd, _build: build };
+  return { init, tileEl, onTileClick, tileMenuItems, openPlayer, closePlayer, back, isOpen, toggle, chooseFolder, STATIONS, _lib: () => lib, _state: () => state, _view: () => view, _addTracksForTest: addTracksForTest, _scan: scan, _cmd: cmd, _build: build, _find: findStations, _radioSearch: () => radioSearch, _lookUp: lookUp, _info: infoCache };
 })();
