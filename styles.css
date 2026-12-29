@@ -1817,13 +1817,24 @@ body.no-anim *, body.no-anim *::before { animation: none !important; transition:
 .music .mu-found > .mu-small { margin: 0 0 14px; }
 .music .mu-found > .mu-btn { margin-bottom: 18px; }
 .music .mu-station-logo { position: absolute; left: 14px; top: 14px; width: 56px; height: 56px; object-fit: contain; background: #fff; padding: 4px; box-sizing: border-box; }
-.music .mu-station-logo.on { left: auto; right: 14px; top: 14px; width: 96px; height: 96px; pointer-events: none; }
+.music .mu-station-logo.on { left: auto; right: 14px; top: 14px; width: 80px; height: 80px; pointer-events: none; }
+.music .mu-station.on:has(.mu-station-keep) .mu-station-logo.on { width: 64px; height: 64px; right: 12px !important; }
 .music .mu-station.on .mu-station-x ~ .mu-station-logo.on, .music .mu-station.on .mu-station-add ~ .mu-station-logo.on { right: 52px; }
 .music .mu-station.on .mu-station-logo.on { right: 52px; }
 .music .mu-station-add { position: absolute; right: 6px; top: 6px; width: 36px; height: 36px; padding: 8px; border: 0; background: rgba(0, 0, 0, .3); color: #fff; cursor: pointer; }
 .music .mu-station-add:hover { background: rgba(0, 0, 0, .5); }
 .music .mu-station-add.done { cursor: default; background: rgba(255, 255, 255, .25); }
 .music .mu-station-add svg { width: 100%; height: 100%; }
+.mu-keep { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border: 2px solid #fff; background: rgba(0, 0, 0, .25); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.mu-keep svg { width: 18px; height: 18px; flex: none; }
+.mu-keep:hover { background: #fff; color: #111; }
+.mu-keep.done { border-color: rgba(255, 255, 255, .5); background: none; cursor: default; opacity: .85; }
+.mu-keep.done:hover { background: none; color: #fff; }
+.music .mu-station-keep { position: absolute; right: 12px; bottom: 12px; z-index: 1; }
+.music .mn-keep { margin-inline-start: 10px; }
+.music .mb-keep { height: 36px; margin-inline-end: 6px; border-width: 1px; }
+.music-mini .mm-keep.mu-keep { height: auto; padding: 0; border: 0; background: none; gap: 0; }
+.music-mini .mm-keep.mu-keep:hover { background: none; color: #fff; opacity: .8; }
 .mt-radio.has-logo { display: grid; place-items: center; }
 .mt-radio.has-logo img { width: 86%; height: 86%; object-fit: contain; }
 .mm-art.mt-radio.has-logo, .mb-art.mt-radio.has-logo, .mn-art.mt-radio.has-logo { background: #fff !important; }

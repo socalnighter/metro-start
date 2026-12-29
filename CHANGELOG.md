@@ -6,6 +6,8 @@
 - Stations you add get a Metro colour of their own instead of grey.
 - Three Los Angeles stations join the presets: 102.7 KIIS FM (pop), ALT 98.7 (alternative rock) and KFI AM 640 (news and talk), with new pop, rock and talk filters. Filters only show the styles you have stations for.
 - Esc in a station search goes back to your stations.
+- Add to my stations: when a station you found is playing, its tile, Now playing and the playing bar have an Add to my stations button, and the mini player on Start has a +. Once it's kept they say In my stations.
+- The playing station's label now switches from Tuning in… to Live · playing as soon as the sound starts.
 - Station logos and search ask first: the station list doesn't answer extensions directly, so Metro Start now asks for Chrome's OK (an optional permission for radio-browser.info) the first time you search, or from a one-line offer in radio, and sends nothing to it before that. This stops the "blocked by CORS policy" errors on the extensions page.
 
 ## 1.24.0

@@ -458,6 +458,7 @@ const Music = (() => {
         h('span', { class: 'mm-text' }, h('span', { class: 'mm-title' }, nowTitle()), h('span', { class: 'mm-artist' }, nowArtist()),
           isLive() ? h('span', { class: 'mm-live' }, T('LIVE')) : h('span', { class: 'mm-bar' }, h('span', { style: { width: dur ? `${Math.min(100, (state.position / dur) * 100)}%` : '0' } })))),
       h('span', { class: 'mm-buttons' },
+        isLive() && !isSaved(cur) ? keepButton(cur, 'mm-keep mu-icon', false) : '',
         isLive() ? '' : iconBtn('prev', 'Previous', () => cmd('prev')),
         iconBtn(state.playing ? (isLive() ? 'stop' : 'pause') : 'play', state.playing ? 'Pause' : 'Play', toggle, 'mm-toggle'),
         isLive() ? '' : iconBtn('next', 'Next', () => cmd('next'))));
@@ -507,7 +508,11 @@ const Music = (() => {
     // the library itself only redraws when what it shows changes (not on every second of playback)
     const key = [view.pivot, view.album && view.album.key, view.artist && view.artist.key, lib.tracks.length, !!scanning, needAccess, hasFolder, radioFilter, myStations().length, radioSearch.q, rbAllowed, radioSearch.busy, radioSearch.error, radioSearch.rows && radioSearch.rows.length, state && state.current && (state.current.id), state && state.playing].join('|');
     paintBar();
-    if (key === lastLibKey && !scanning) return;
+    if (key === lastLibKey && !scanning) { // only the live label can have changed (tuning in → playing)
+      const lv = ui.body.querySelector('.mu-station.on .mu-live');
+      if (lv && state) lv.lastChild.textContent = state.playing ? (state.buffering ? T('TUNING IN…') : T('LIVE · PLAYING')) : T('PAUSED');
+      return;
+    }
     lastLibKey = key;
     const top = ui.body.scrollTop;
     const head = h('div', { class: 'mu-head' },
@@ -732,12 +737,23 @@ const Music = (() => {
           h('span', { class: 'mu-station-name' }, s.name),
           h('span', { class: 'mu-station-kind' }, [s.kind, s.quality].filter(Boolean).join(' · '))),
         on && s.logo ? h('img', { class: 'mu-station-logo on', src: s.logo, alt: '', referrerpolicy: 'no-referrer', onerror: e => e.currentTarget.remove() }) : '',
-        h('button', { type: 'button', class: 'mu-station-add' + (added ? ' done' : ''), disabled: added, 'aria-label': added ? T('{x} is in your stations', { x: s.name }) : T('Add {x} to your stations', { x: s.name }), title: added ? T('In your stations') : T('Add to my stations'),
+        on ? keepButton(s, 'mu-station-keep', true) : h('button', { type: 'button', class: 'mu-station-add' + (added ? ' done' : ''), disabled: added, 'aria-label': added ? T('{x} is in your stations', { x: s.name }) : T('Add {x} to your stations', { x: s.name }), title: added ? T('In your stations') : T('Add to my stations'),
           html: added ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>' : I.plus,
           onclick: () => { saveStation(s); toast(T('Added {x} to your stations', { x: s.name })); lastLibKey = ''; paint(); } })));
     }
     wrap.append(h('p', { class: 'mu-small' }, T('{n} stations from radio-browser.info. Select one to listen; + keeps it in your stations.', { n: rows.length })), grid);
     return wrap;
+  }
+  const isSaved = s => !!s && [...STATIONS, ...myStations()].some(x => urlKey(x.url) === urlKey(s.url));
+  const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>';
+  // "Add to my stations" for the station that's playing, wherever it shows
+  function keepButton(s, cls, labelled) {
+    const saved = isSaved(s);
+    const label = saved ? T('In my stations') : T('Add to my stations');
+    return h('button', { type: 'button', class: 'mu-keep ' + cls + (saved ? ' done' : ''), disabled: saved, title: label,
+      'aria-label': saved ? T('{x} is in your stations', { x: s.name }) : T('Add {x} to your stations', { x: s.name }),
+      html: (saved ? CHECK : I.plus) + (labelled ? `<span>${escapeText(label)}</span>` : ''),
+      onclick: e => { e.stopPropagation(); saveStation(s); toast(T('Added {x} to your stations', { x: s.name }), { label: T('Show'), run: () => { clearSearch(); radioFilter = 'mine'; view.now = false; view.pivot = 'radio'; openPlayer('radio'); } }); lastLibKey = ''; nowKey = ''; paint(); } });
   }
   function saveStation(s) {
     const st = { id: 'my-' + uid(), name: s.name, url: s.url, kind: s.kind, logo: s.logo || '', color: s.color || colorFor(s.name) };
@@ -779,6 +795,7 @@ const Music = (() => {
         h('span', { class: 'mb-text' }, h('span', { class: 'mb-title' }, nowTitle()), h('span', { class: 'mb-artist' }, nowArtist())),
         h('span', { class: 'mb-time' }, isLive() ? T('LIVE') : `${fmt(state.position)} / ${fmt(dur)}`, ' · ', T('now playing ›'))),
       h('span', { class: 'mb-buttons' },
+        isLive() && !isSaved(cur) ? keepButton(cur, 'mb-keep', true) : '',
         isLive() ? '' : iconBtn('prev', 'Previous', () => cmd('prev')),
         iconBtn(state.playing ? (isLive() ? 'stop' : 'pause') : 'play', state.playing ? 'Pause' : 'Play', toggle),
         isLive() ? '' : iconBtn('next', 'Next', () => cmd('next'))));
@@ -791,7 +808,7 @@ const Music = (() => {
     ui.now.hidden = false;
     const cur = state && state.current;
     if (!cur) { view.now = false; paintLibrary(); return; }
-    const key = [cur.id, isLive(), state.index, state.queueLength, (state.upNext || []).map(u => u.id).join(), state.shuffle, state.repeat].join('|');
+    const key = [cur.id, isLive(), isLive() && isSaved(cur), state.index, state.queueLength, (state.upNext || []).map(u => u.id).join(), state.shuffle, state.repeat].join('|');
     if (key !== nowKey) {
       nowKey = key;
       const big = isLive() ? cur.name : cur.artist;
@@ -816,6 +833,7 @@ const Music = (() => {
               isLive() ? '' : iconBtn('shuffle', state.shuffle ? 'Shuffle is on' : 'Shuffle is off', () => cmd('shuffle'), 'mn-small' + (state.shuffle ? ' on' : '')),
               isLive() ? '' : iconBtn('prev', 'Previous', () => cmd('prev'), 'mn-ring'),
               iconBtn(state.playing ? (isLive() ? 'stop' : 'pause') : 'play', state.playing ? 'Pause' : 'Play', toggle, 'mn-toggle'),
+              isLive() ? keepButton(cur, 'mn-keep', true) : '',
               isLive() ? '' : iconBtn('next', 'Next', () => cmd('next'), 'mn-ring'),
               isLive() ? '' : h('button', { type: 'button', class: 'mu-icon mn-small' + (state.repeat !== 'off' ? ' on' : ''), 'aria-label': T(state.repeat === 'one' ? 'Repeat one' : state.repeat === 'all' ? 'Repeat all' : 'Repeat is off'), title: T(state.repeat === 'one' ? 'Repeat one' : state.repeat === 'all' ? 'Repeat all' : 'Repeat is off'), onclick: () => cmd('repeat'), html: I.repeat + (state.repeat === 'one' ? '<b class="mn-one">1</b>' : '') }),
               h('span', { class: 'mn-vol' }, h('span', { class: 'mn-vol-icon', html: I.vol }),
