@@ -76,9 +76,11 @@ const MusicEngine = (() => {
     if (keepFirst != null && keepFirst >= 0) order.unshift(keepFirst);
   }
 
+  let startSeq = 0;
   async function start(position = 0, autoplay = true) {
     const item = current();
     if (!item) { stop(); return; }
+    const mine = ++startSeq; // a newer start (another station, the next song) takes over from this one
     loading = true;
     error = ''; needAccess = false;
     if (url) { URL.revokeObjectURL(url); url = ''; }
@@ -87,17 +89,24 @@ const MusicEngine = (() => {
         audio.src = item.url;
       } else {
         const file = await MusicDB.file(item.path);
+        if (mine !== startSeq) return;
         if (!file) { needAccess = true; loading = false; send(true); return; }
         url = URL.createObjectURL(file);
         audio.src = url;
       }
       if (position) audio.currentTime = position;
       await mediaInfo(item);
-      if (autoplay) await audio.play();
+      if (autoplay && mine === startSeq) await audio.play();
     } catch (e) {
-      error = st.kind === 'radio' ? 'station' : 'song';
-      console.warn('Metro Start music:', e);
+      if (mine !== startSeq) return;
+      // play() is cut short when you pick something else or press stop; that isn't a problem
+      if (!(e && e.name === 'AbortError')) {
+        error = st.kind === 'radio' ? 'station' : 'song';
+        // the screen says so ("This station isn't playing right now"); note why, quietly, for anyone looking
+        console.log('Metro Start music: couldn’t play ' + (item.name || item.title || '') + ': ' + (e && e.name ? e.name + ' (' + e.message + ')' : String(e)));
+      }
     }
+    if (mine !== startSeq) return;
     loading = false;
     send(true);
     save(true);
