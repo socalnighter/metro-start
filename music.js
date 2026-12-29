@@ -262,7 +262,23 @@ const Music = (() => {
   const RB_HOSTS = ['https://api.radio-browser.info', 'https://de1.api.radio-browser.info', 'https://nl1.api.radio-browser.info', 'https://at1.api.radio-browser.info', 'https://fi1.api.radio-browser.info'];
   const RB_ORIGINS = ['https://*.radio-browser.info/*'];
   let rbHost = null;
+  // radio-browser.info doesn't answer extensions directly, so Chrome needs your OK (an optional permission) first:
+  // without it nothing is sent at all
+  const canAsk = () => typeof chrome !== 'undefined' && chrome.permissions && chrome.permissions.contains;
+  let rbAllowed = canAsk() ? null : true;
+  async function checkRb() {
+    if (!canAsk()) return true;
+    const ok = await chrome.permissions.contains({ origins: RB_ORIGINS }).catch(() => false);
+    if (ok !== rbAllowed) { rbAllowed = ok; if (ok) lookupPausedUntil = 0; lastLibKey = ''; paint(); }
+    return ok;
+  }
+  function askRb(then) {
+    if (!canAsk()) { then && then(); return; }
+    chrome.permissions.request({ origins: RB_ORIGINS }).then(ok => { rbAllowed = ok; if (ok) { lookupPausedUntil = 0; then && then(); } lastLibKey = ''; paint(); }, () => {});
+  }
   async function rb(path) {
+    if (rbAllowed === null) await checkRb();
+    if (rbAllowed === false) { const e = new Error('needs-permission'); e.needsPermission = true; throw e; }
     const hosts = rbHost ? [rbHost, ...RB_HOSTS.filter(x => x !== rbHost)] : RB_HOSTS;
     let last = null;
     for (const host of hosts) {
@@ -275,11 +291,6 @@ const Music = (() => {
         rbHost = host;
         return j;
       } catch (e) { last = e; } finally { clearTimeout(timer); }
-    }
-    // every server refused: maybe Chrome needs the OK to reach the list
-    if (typeof chrome !== 'undefined' && chrome.permissions && chrome.permissions.contains) {
-      const ok = await chrome.permissions.contains({ origins: RB_ORIGINS }).catch(() => true);
-      if (!ok) { const e = new Error('needs-permission'); e.needsPermission = true; throw e; }
     }
     throw last || new Error('offline');
   }
@@ -331,7 +342,7 @@ const Music = (() => {
   let lookingUp = false;
   let lookupPausedUntil = 0; // after the list couldn't be reached, wait before trying again
   async function fillLogos(stations) {
-    if (lookingUp || Date.now() < lookupPausedUntil) return;
+    if (lookingUp || Date.now() < lookupPausedUntil || rbAllowed === false) return;
     const week = 7 * 864e5;
     const todo = stations.filter(s => !s.logo && (!infoCache()[s.url] || (infoCache()[s.url].none && Date.now() - infoCache()[s.url].t > week)));
     if (!todo.length) return;
@@ -494,7 +505,7 @@ const Music = (() => {
     ui.now.hidden = true;
     ui.lib.hidden = false;
     // the library itself only redraws when what it shows changes (not on every second of playback)
-    const key = [view.pivot, view.album && view.album.key, view.artist && view.artist.key, lib.tracks.length, !!scanning, needAccess, hasFolder, radioFilter, myStations().length, radioSearch.q, radioSearch.busy, radioSearch.error, radioSearch.rows && radioSearch.rows.length, state && state.current && (state.current.id), state && state.playing].join('|');
+    const key = [view.pivot, view.album && view.album.key, view.artist && view.artist.key, lib.tracks.length, !!scanning, needAccess, hasFolder, radioFilter, myStations().length, radioSearch.q, rbAllowed, radioSearch.busy, radioSearch.error, radioSearch.rows && radioSearch.rows.length, state && state.current && (state.current.id), state && state.playing].join('|');
     paintBar();
     if (key === lastLibKey && !scanning) return;
     lastLibKey = key;
@@ -631,7 +642,9 @@ const Music = (() => {
           onclick: () => { const before = myStations(); updateSetting(st => { st.radioStations = before.filter(x => x.id !== s.id); }); lastLibKey = ''; paint(); toast(T('Removed {x}', { x: s.name }), { label: T('Undo'), run: () => { updateSetting(st => { st.radioStations = before; }); lastLibKey = ''; paint(); } }); } })));
     }
     grid.append(addStationCard());
-    return h('div', {}, searchForm(), filters, grid, h('p', { class: 'mu-small mu-radio-note' }, T('Stations play straight from each broadcaster. Support the ones you enjoy.')));
+    const offer = rbAllowed === false ? h('p', { class: 'mu-small mu-rb-offer' }, T('Station logos and search come from radio-browser.info, a free, open list of stations.'), ' ',
+      h('button', { type: 'button', class: 'mu-link', onclick: () => askRb() }, T('Turn them on'))) : '';
+    return h('div', {}, searchForm(), offer, filters, grid, h('p', { class: 'mu-small mu-radio-note' }, T('Stations play straight from each broadcaster. Support the ones you enjoy.')));
   }
   function stationIcon(s) {
     if (!s.logo) return h('span', { class: 'mu-station-icon', html: I.radio });
@@ -649,7 +662,12 @@ const Music = (() => {
       radioSearch.q ? h('button', { type: 'button', class: 'mu-find-clear', 'aria-label': T('Back to your stations'), title: T('Back to your stations'), html: I.x, onclick: () => clearSearch() }) : '',
       h('button', { type: 'submit', class: 'mu-btn small' }, T('Find')));
     form.addEventListener('keydown', e => { if (e.key === 'Escape' && radioSearch.q) { e.preventDefault(); e.stopPropagation(); clearSearch(); return; } e.stopPropagation(); });
-    form.addEventListener('submit', e => { e.preventDefault(); findStations(input.value); });
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      const q = input.value;
+      if (rbAllowed === false) { radioSearch.draft = q; askRb(() => findStations(q)); return; }
+      findStations(q);
+    });
     if (radioSearch.focus || wasFocused) { radioSearch.focus = false; requestAnimationFrame(() => { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }); }
     return form;
   }
@@ -692,7 +710,7 @@ const Music = (() => {
     if (radioSearch.busy) { wrap.append(h('p', { class: 'mu-small' }, T('Looking for “{x}”…', { x: radioSearch.q }))); return wrap; }
     if (radioSearch.error === 'permission') {
       wrap.append(h('p', { class: 'mu-small' }, T('To search the station list, Chrome needs your OK for Metro Start to reach radio-browser.info, a free, open list of stations.')),
-        h('button', { type: 'button', class: 'mu-btn small', onclick: () => chrome.permissions.request({ origins: RB_ORIGINS }).then(ok => { if (ok) findStations(radioSearch.q); }, () => {}) }, T('Allow')));
+        h('button', { type: 'button', class: 'mu-btn small', onclick: () => askRb(() => findStations(radioSearch.q)) }, T('Allow')));
       return wrap;
     }
     if (radioSearch.error) {
@@ -830,6 +848,10 @@ const Music = (() => {
     });
     await loadLibrary();
     if (!state) state = await lastState();
+    if (canAsk()) {
+      checkRb();
+      if (chrome.permissions.onAdded) { chrome.permissions.onAdded.addListener(() => checkRb()); chrome.permissions.onRemoved.addListener(() => checkRb()); }
+    }
     if (extension()) {
       try {
         const has = chrome.offscreen.hasDocument ? await chrome.offscreen.hasDocument() : false;

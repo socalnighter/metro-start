@@ -6,6 +6,7 @@
 - Stations you add get a Metro colour of their own instead of grey.
 - Three Los Angeles stations join the presets: 102.7 KIIS FM (pop), ALT 98.7 (alternative rock) and KFI AM 640 (news and talk), with new pop, rock and talk filters. Filters only show the styles you have stations for.
 - Esc in a station search goes back to your stations.
+- Station logos and search ask first: the station list doesn't answer extensions directly, so Metro Start now asks for Chrome's OK (an optional permission for radio-browser.info) the first time you search, or from a one-line offer in radio, and sends nothing to it before that. This stops the "blocked by CORS policy" errors on the extensions page.
 
 ## 1.24.0
 - New: a music player, in the style of the Zune player. A large Music tile is added to Start once (delete it and it stays deleted; + → Music brings it back).

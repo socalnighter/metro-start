@@ -1157,6 +1157,23 @@ async def main():
         await pz.click(".mu-station-main:has-text('My Station')"); await pz.wait_for_timeout(500)
         await pz.keyboard.press("Escape"); await pz.wait_for_timeout(300)
         check("radio on the tile", "My Station" in await pz.text_content(".tile.music-tile"))
+        # without Chrome's OK for radio-browser.info nothing is sent; Find asks for it
+        pq=await b.new_page(viewport={"width":1440,"height":860}); errsq=[]
+        pq.on("pageerror", lambda e: errsq.append(str(e)))
+        await pq.add_init_script(INIT+"""window.__rbOK=false;window.__rbAsk=0;
+          chrome.permissions.contains=async p=>p.origins&&p.origins.some(o=>o.includes('radio-browser'))?__rbOK:true;
+          chrome.permissions.request=async p=>{if(p.origins&&p.origins.some(o=>o.includes('radio-browser'))){__rbAsk++;__rbOK=true}return true};""")
+        await pq.route("**/*", route); await pq.goto(URL); await pq.wait_for_timeout(1300)
+        n_rb=len(RB_CALLS)
+        await pq.evaluate("Music.openPlayer('radio')"); await pq.wait_for_timeout(800)
+        check("station list: nothing is sent before you say OK", len(RB_CALLS)==n_rb, RB_CALLS[n_rb:])
+        check("station list: a one-line offer to turn logos and search on", "radio-browser.info" in await pq.text_content(".mu-rb-offer"))
+        await pq.fill(".mu-find-input", "jazz"); await pq.press(".mu-find-input", "Enter"); await pq.wait_for_timeout(900)
+        check("station list: Find asks Chrome, then searches", await pq.evaluate("__rbAsk")==1 and await pq.evaluate("document.querySelectorAll('.mu-stations.found .mu-station').length")==2)
+        await pq.press(".mu-find-input", "Escape"); await pq.wait_for_timeout(900)
+        check("station list: after the OK the offer goes and logos fill in", not await pq.query_selector(".mu-rb-offer") and await pq.evaluate("!!document.querySelector('.mu-station-logo')"))
+        check("station list: no page errors", not errsq, errsq)
+        await pq.close()
         # picking up where it left off (the player saved its queue; a new Start shows it before anything plays)
         pr=await b.new_page(viewport={"width":1440,"height":860})
         await pr.add_init_script(INIT+"""localStorage.setItem('metro:musicState',JSON.stringify({queue:[{id:'t0',path:'a/b/1.mp3',title:'Song 0',artist:'Aurora Fields',album:'Blue Hour',art:'',duration:121}],index:0,kind:'library',position:42,shuffle:false,repeat:'off',volume:1}));""")

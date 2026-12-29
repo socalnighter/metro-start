@@ -234,6 +234,8 @@ const I18N = (() => {
     "eclectic": "گوناگون",
     "jazz": "جاز",
     "classical": "کلاسیک",
+    "Station logos and search come from radio-browser.info, a free, open list of stations.": "نشان ایستگاه‌ها و جست‌وجو از radio-browser.info، فهرستی رایگان و باز از ایستگاه‌ها، می‌آیند.",
+    "Turn them on": "روشنشان کنید",
     "Allow": "اجازه",
     "Try again": "دوباره امتحان کنید",
     "pop": "پاپ",
